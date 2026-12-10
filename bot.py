@@ -10,7 +10,6 @@ from deep_translator import GoogleTranslator, MyMemoryTranslator
 from flask import Flask
 from bs4 import BeautifulSoup
 import trafilatura
-import json
 
 # --- НАСТРОЙКИ ---
 TOKEN = os.environ.get("TOKEN", "ТВОЙ_ТОКЕН_СЮДА")
@@ -19,6 +18,7 @@ MESSAGE_THREAD_ID = int(os.environ.get("MESSAGE_THREAD_ID", 36))
 
 # Ключи ИИ
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
+GROQ_API_KEY_2 = os.environ.get("GROQ_API_KEY_2", "")
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 
@@ -60,56 +60,64 @@ def mark_as_sent(conn, text_hash):
     cursor.execute('INSERT INTO news (text_hash) VALUES (?)', (text_hash,))
     conn.commit()
 
+# --- ФУНКЦИЯ ОЧИСТКИ HTML (на случай, если ИИ выдаст маркдаун) ---
+def format_ai_response(text):
+    if not text: return ""
+    # Заменяем маркдаун на HTML теги Telegram
+    text = re.sub(r'\*\*(.*?)\*\*', r'<b>\1</b>', text) # **жирный** -> <b>жирный</b>
+    text = re.sub(r'\*(.*?)\*', r'<i>\1</i>', text)     # *курсив* -> <i>курсив</i>
+    # Убираем лишние пробелы в начале и в конце
+    return text.strip()
+
 # --- СИСТЕМА ВОДОПАДА ИИ (Fallback) ---
 def analyze_with_ai(text):
-    if not text or len(text) < 50:
+    if not text: 
         return None
 
-    prompt = f"""Ты профессиональный трейдер. Проанализируй текст ниже. 
-Если текст на английском языке, ПЕРЕВЕДИ его и сделай выжимку. 
-Пиши итоговый ответ СТРОГО НА РУССКОМ ЯЗЫКЕ.
+    # НОВЫЙ ПРОМПТ С ЖЕСТКОЙ HTML-СТРУКТУРОЙ
+    prompt = f"""Ты профессиональный трейдер и аналитик.
+Проанализируй текст ниже. Если текст на английском языке, ПЕРЕВЕДИ его и сделай выжимку.
+Пиши итоговый ответ СТРОГО НА РУССКОМ ЯЗЫКЕ, используя только HTML-теги для Telegram.
 
-Строго придерживайся формата:
-• [Суть 1 - самое важное]
-• [Суть 2 - цифры/детали]
+Строго придерживайся этой структуры (без лишних приветствий):
+<b>📌 Главное:</b>
+<blockquote>{text[:300]}</blockquote>
 
-📊 Тональность: [🚀 Позитив / 📉 Негатив / ⚖️ Нейтрально]
-🐹 Хомяки: [1 предложение, как отреагирует толпа]
+<b>🔍 Детали и цифры:</b>
+• [Суть 1]
+• [Суть 2]
+
+<b>📊 Тональность:</b> [🚀 Позитив / 📉 Негатив / ⚖️ Нейтрально]
+<b>🐹 Хомяки:</b> <i>[1 предложение, как отреагирует толпа]</i>
 
 ПРАВИЛА:
-1. Если это список имен, облигаций или технических кодов – напиши "• Внесены технические изменения / Опубликован документ" и НЕ перечисляй их.
-2. Никаких приветствий, вводных слов и длинных цитат. Только суть.
-3. Текст новости (обрезан до 1500 символов): {text[:1500]}"""
-
-    # Собираем все доступные ключи Groq в список
-    groq_keys = []
-    if os.environ.get("GROQ_API_KEY"):
-        groq_keys.append(os.environ.get("GROQ_API_KEY"))
-    if os.environ.get("GROQ_API_KEY_2"):
-        groq_keys.append(os.environ.get("GROQ_API_KEY_2"))
+1. Если текст обрезан, используй то, что есть. 
+2. Если это просто список имен или кодов – напиши "Внесены технические изменения".
+3. Не используй Markdown (звездочки), только HTML теги <b>, <i>, <blockquote>.
+4. Оригинальный текст: {text[:1500]}"""
 
     # 1. Пробуем все доступные ключи GROQ по очереди
+    groq_keys = [k for k in [GROQ_API_KEY, GROQ_API_KEY_2] if k]
     for i, key in enumerate(groq_keys):
-        if key and key.startswith("gsk_"):
-            try:
-                url = "https://api.groq.com/openai/v1/chat/completions"
-                headers = {"Authorization": f"Bearer {key.strip()}", "Content-Type": "application/json"}
-                payload = {
-                    "model": "llama-3.3-70b-versatile",
-                    "messages": [{"role": "user", "content": prompt}],
-                    "temperature": 0.1,
-                    "max_tokens": 300
-                }
-                response = requests.post(url, headers=headers, json=payload, timeout=15)
-                if response.status_code == 200:
-                    return response.json()['choices'][0]['message']['content'].strip()
-                else:
-                    print(f"⚠️ Groq ключ #{i+1} недоступен (Статус: {response.status_code}). Пробую следующий...")
-            except Exception as e:
-                print(f"⚠️ Ошибка Groq ключ #{i+1}: {e}. Пробую следующий...")
+        try:
+            url = "https://api.groq.com/openai/v1/chat/completions"
+            headers = {"Authorization": f"Bearer {key.strip()}", "Content-Type": "application/json"}
+            payload = {
+                "model": "llama-3.3-70b-versatile",
+                "messages": [{"role": "user", "content": prompt}],
+                "temperature": 0.1,
+                "max_tokens": 350
+            }
+            response = requests.post(url, headers=headers, json=payload, timeout=15)
+            if response.status_code == 200:
+                return format_ai_response(response.json()['choices'][0]['message']['content'])
+            else:
+                print(f"⚠️ Groq ключ #{i+1} недоступен (Статус: {response.status_code}). Пробую следующий...", flush=True)
+        except Exception as e:
+            print(f"⚠️ Ошибка Groq ключ #{i+1}: {e}. Пробую следующий...", flush=True)
 
-    # 2. Пробуем OPENROUTER (если все ключи Groq исчерпаны)
-    if OPENROUTER_API_KEY and OPENROUTER_API_KEY.startswith("sk-or-v1-"):
+    # 2. Пробуем OPENROUTER
+    if OPENROUTER_API_KEY:
         try:
             url = "https://openrouter.ai/api/v1/chat/completions"
             headers = {
@@ -122,15 +130,15 @@ def analyze_with_ai(text):
                 "model": "meta-llama/llama-3.1-8b-instruct:free",
                 "messages": [{"role": "user", "content": prompt}],
                 "temperature": 0.1,
-                "max_tokens": 300
+                "max_tokens": 350
             }
             response = requests.post(url, headers=headers, json=payload, timeout=20)
             if response.status_code == 200:
-                return response.json()['choices'][0]['message']['content'].strip()
+                return format_ai_response(response.json()['choices'][0]['message']['content'])
             else:
-                print(f"⚠️ OpenRouter недоступен (Статус: {response.status_code}). Переключаюсь на Gemini...")
+                print(f"⚠️ OpenRouter недоступен (Статус: {response.status_code}). Переключаюсь на Gemini...", flush=True)
         except Exception as e:
-            print(f"⚠️ Ошибка OpenRouter: {e}. Переключаюсь на Gemini...")
+            print(f"⚠️ Ошибка OpenRouter: {e}. Переключаюсь на Gemini...", flush=True)
 
     # 3. Пробуем GEMINI
     if GEMINI_API_KEY:
@@ -141,19 +149,17 @@ def analyze_with_ai(text):
             response = requests.post(url, headers=headers, json=payload, timeout=20)
             if response.status_code == 200:
                 result = response.json()
-                return result['candidates'][0]['content']['parts'][0]['text'].strip()
+                return format_ai_response(result['candidates'][0]['content']['parts'][0]['text'])
             else:
-                print(f"⚠️ Gemini недоступен (Статус: {response.status_code})")
+                print(f"⚠️ Gemini недоступен (Статус: {response.status_code})", flush=True)
         except Exception as e:
-            print(f"⚠️ Ошибка Gemini: {e}")
+            print(f"⚠️ Ошибка Gemini: {e}", flush=True)
 
-    # Если все ИИ упали
-    print("❌ Все нейросети и ключи исчерпали лимиты или вернули ошибку.")
+    print("❌ Все нейросети исчерпали лимиты или вернули ошибку.", flush=True)
     return None
 
 
 def translate_to_russian(text):
-    # Оставляем только для перевода ЗАГОЛОВКОВ
     if not text: return ""
     try:
         if any('\u0400' <= char <= '\u04FF' for char in text): return text
@@ -169,16 +175,17 @@ def clean_raw_text(text):
 
 def send_to_telegram(title, text, link, media_urls=None):
     translated_title = translate_to_russian(title)
-    cleaned_text = clean_raw_text(text)
     
-    # Отправляем оригинальный текст в ИИ (он сам переведет и сожмет)
+    # ЕСЛИ ТЕКСТА НЕТ - БЕРЕМ ЗАГОЛОВОК (чтобы ИИ точно ответил)
+    text_for_ai = text if text and len(text) > 50 else title
+    cleaned_text = clean_raw_text(text_for_ai)
+    
     ai_analysis = analyze_with_ai(cleaned_text)
     
     if ai_analysis:
         caption = f"<b>{translated_title}</b>\n\n{ai_analysis}"
     else:
-        # Если ВСЕ ИИ упали, отправляем хотя бы заголовок с пометкой
-        caption = f"<b>{translated_title}</b>\n\n<i>Не удалось сгенерировать выжимку (все ИИ на лимитах). Нажмите на источник для прочтения.</i>"
+        caption = f"<b>{translated_title}</b>\n\n<i>Не удалось сгенерировать выжимку. Нажмите на источник для прочтения.</i>"
         
     if link: caption += f"\n\n<a href='{link}'>Источник</a>"
     
@@ -186,7 +193,7 @@ def send_to_telegram(title, text, link, media_urls=None):
         if word in translated_title.lower() or word in caption.lower():
             return
             
-    # ОТПРАВКА
+    # ОТПРАВКА МЕДИА
     if media_urls:
         media_urls = media_urls[:3]
         if len(media_urls) == 1:
@@ -198,7 +205,7 @@ def send_to_telegram(title, text, link, media_urls=None):
                 url = f"https://api.telegram.org/bot{TOKEN}/sendPhoto"
                 payload = {"chat_id": CHAT_ID, "photo": media_url, "caption": caption[:1024], "parse_mode": "HTML", "message_thread_id": MESSAGE_THREAD_ID}
             try: requests.post(url, json=payload)
-            except Exception as e: print(f"Ошибка медиа: {e}")
+            except Exception as e: print(f"Ошибка медиа: {e}", flush=True)
             return
         else:
             url = f"https://api.telegram.org/bot{TOKEN}/sendMediaGroup"
@@ -207,15 +214,17 @@ def send_to_telegram(title, text, link, media_urls=None):
             try:
                 requests.post(url, json=payload)
                 url_msg = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
-                payload_msg = {"chat_id": CHAT_ID, "text": caption, "parse_mode": "HTML", "message_thread_id": MESSAGE_THREAD_ID, "disable_web_page_preview": True}
+                # Ограничиваем текст для альбома (макс 1024 символа)
+                payload_msg = {"chat_id": CHAT_ID, "text": caption[:1024], "parse_mode": "HTML", "message_thread_id": MESSAGE_THREAD_ID, "disable_web_page_preview": True}
                 requests.post(url_msg, json=payload_msg)
-            except Exception as e: print(f"Ошибка альбома: {e}")
+            except Exception as e: print(f"Ошибка альбома: {e}", flush=True)
             return
             
+    # ОТПРАВКА ТЕКСТА (если нет картинок)
     url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
     payload = {"chat_id": CHAT_ID, "text": caption, "parse_mode": "HTML", "message_thread_id": MESSAGE_THREAD_ID, "disable_web_page_preview": False}
     try: requests.post(url, json=payload)
-    except Exception as e: print(f"Ошибка текста: {e}")
+    except Exception as e: print(f"Ошибка текста: {e}", flush=True)
 
 def parse_rss(conn):
     for feed_url in RSS_FEEDS:
@@ -226,6 +235,12 @@ def parse_rss(conn):
                 full_text = None
                 media_urls = []
 
+                # Сначала берем описание из RSS на случай, если парсер не справится
+                if 'summary' in entry:
+                    full_text = entry.summary
+                elif 'description' in entry:
+                    full_text = entry.description
+
                 if 'media_content' in entry:
                     for m in entry.media_content:
                         if m.get('url'): media_urls.append(m['url'])
@@ -234,30 +249,36 @@ def parse_rss(conn):
                         if e.get('href') and (e.get('type', '').startswith('image') or e.get('type', '').startswith('video')):
                             media_urls.append(e['href'])
 
+                # Пытаемся спарсить полный текст (перезапишет summary, если получится)
                 try:
                     downloaded = trafilatura.fetch_url(entry.link)
                     if downloaded:
-                        full_text = trafilatura.extract(downloaded)
+                        extracted_text = trafilatura.extract(downloaded)
+                        if extracted_text and len(extracted_text) > 100:
+                            full_text = extracted_text
+                            
                         if not media_urls:
                             soup = BeautifulSoup(downloaded, 'html.parser')
                             og_img = soup.find('meta', property='og:image')
                             if og_img and og_img.get('content'):
                                 media_urls.append(og_img['content'])
-                except: pass
+                except: 
+                    pass
 
                 text_to_hash = full_text if full_text else title
                 t_hash = get_hash(text_to_hash)
 
                 if not is_sent(conn, t_hash):
+                    print(f"📰 Найдена новость: {title[:40]}... Отправляю в ИИ.", flush=True)
                     send_to_telegram(title, full_text, entry.link, media_urls)
                     mark_as_sent(conn, t_hash)
                     time.sleep(10) # Пауза, чтобы не забанили в ТГ
         except Exception as e:
-            print(f"Ошибка RSS {feed_url}: {e}")
+            print(f"Ошибка RSS {feed_url}: {e}", flush=True)
 
 def bot_loop():
     conn = setup_db()
-    print("Бот запущен! Переводим и анализируем...")
+    print("Бот запущен! Переводим и анализируем...", flush=True)
     while True:
         parse_rss(conn)
         time.sleep(120)
