@@ -3,3 +3,4 @@ requests
 deep-translator
 trafilatura
 flask
+beautifulsoup4
