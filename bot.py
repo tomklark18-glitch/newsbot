@@ -17,19 +17,24 @@ CHAT_ID = os.environ.get("CHAT_ID", "-1002451168148")
 MESSAGE_THREAD_ID = int(os.environ.get("MESSAGE_THREAD_ID", 36))
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "ТВОЙ_КЛЮЧ_GROQ")
 
-# --- ИСТОЧНИКИ (Российские и Американские) ---
+# --- ИСТОЧНИКИ (Россия + США + Международные) ---
 RSS_FEEDS = [
-    # Российские
+    # Россия
     "http://kremlin.ru/events/all/feed",
     "http://government.ru/all/rss/",
     "http://www.cbr.ru/rss/RssPress",
-    "https://minfin.gov.ru/rss_news?mod=news&lim=50",
     "http://itar-tass.com/rss/v2.xml",
     
-    # Американские (будут переведены)
-    "http://feeds.reuters.com/reuters/businessNews",    # Reuters Бизнес
-    "https://apnews.com/hub/business?output=rss",       # AP News Бизнес
-    "https://www.whitehouse.gov/news/feed/"             # Белый дом
+    # США (Ключевые для трейдинга)
+    "https://www.federalreserve.gov/feeds/press_all.xml", # ФРС
+    "https://home.treasury.gov/rss/press.xml",            # Минфин США
+    "https://www.bls.gov/feed/bls_latest.rss",            # BLS (инфляция, занятость)
+    "https://www.bea.gov/rss/news.xml",                   # BEA (ВВП)
+    "https://www.sec.gov/news/pressreleases.rss",         # SEC (регуляции)
+    "https://moxie.foxnews.com/google-publisher/politics.xml", # Fox News
+    
+    # Международные
+    "https://www.ecb.europa.eu/rss/press.html"            # ЕЦБ
 ]
 
 IGNORE_KEYWORDS = ["фигурное", "монет", "коньках", "спорт"]
@@ -56,7 +61,7 @@ def mark_as_sent(conn, text_hash):
     cursor.execute('INSERT INTO news (text_hash) VALUES (?)', (text_hash,))
     conn.commit()
 
-# --- ИИ АНАЛИЗ (Строгий шаблон) ---
+# --- ИИ АНАЛИЗ (Строгий шаблон, модель Llama 3.3) ---
 def analyze_with_ai(text):
     if not text or len(text) < 50:
         return None
@@ -67,7 +72,6 @@ def analyze_with_ai(text):
     url = "https://api.groq.com/openai/v1/chat/completions"
     headers = {"Authorization": f"Bearer {GROQ_API_KEY.strip()}", "Content-Type": "application/json"}
     
-    # Строгий промпт с защитой от длинных списков цифр
     prompt = f"""Ты профессиональный трейдер и новостной аналитик. 
 Проанализируй текст ниже и выдай ответ СТРОГО по следующему шаблону:
 
@@ -77,13 +81,13 @@ def analyze_with_ai(text):
 📊 Тональность: [выбери ровно одно: 📈 Позитив / 📉 Негатив / ➖ Нейтрально]
 🐹 Хомяки: [одно короткое предложение, как отреагирует толпа]
 
-ВАЖНО: Если текст представляет собой просто длинный список технических номеров, кодов или облигаций, НЕ ПЕРЕЧИСЛЯЙ их. Напиши кратко: "• Внесены технические изменения в реестр/список". 
+ВАЖНО: Если текст представляет собой длинный список технических номеров, кодов или облигаций, НЕ ПЕРЕЧИСЛЯЙ их. Напиши кратко: "• Внесены технические изменения в реестр/список".
 
 Текст новости:
 {text[:3000]}"""
     
     payload = {
-        "model": "llama-3.3-70b-versatile", # Самая мощная модель
+        "model": "llama-3.3-70b-versatile",
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0.1,
         "max_tokens": 500
@@ -120,7 +124,6 @@ def send_to_telegram(title, text, link, media_urls=None):
     
     ai_analysis = analyze_with_ai(translated_text)
     
-    # Защита от пустых сообщений
     if ai_analysis:
         caption = f"<b>{translated_title}</b>\n\n{ai_analysis}"
     else:
@@ -134,7 +137,6 @@ def send_to_telegram(title, text, link, media_urls=None):
         if word in translated_title.lower() or word in caption.lower():
             return
 
-    # --- ОТПРАВКА С КАРТИНКАМИ ---
     if media_urls:
         media_urls = media_urls[:3] 
         if len(media_urls) == 1:
@@ -160,23 +162,20 @@ def send_to_telegram(title, text, link, media_urls=None):
             except Exception as e: print(f"Ошибка альбома: {e}")
             return
 
-    # Если картинок нет, отправляем просто текст
     url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
     payload = {"chat_id": CHAT_ID, "text": caption, "parse_mode": "HTML", "message_thread_id": MESSAGE_THREAD_ID, "disable_web_page_preview": False}
     try: requests.post(url, json=payload)
     except Exception as e: print(f"Ошибка текста: {e}")
 
-# --- ПАРСИНГ RSS И ВЫТАСКИВАНИЕ КАРТИНОК ---
 def parse_rss(conn):
     for feed_url in RSS_FEEDS:
         try:
             feed = feedparser.parse(feed_url)
-            for entry in feed.entries[:2]: # Берем по 2 свежие новости
+            for entry in feed.entries[:2]:
                 title = entry.title
                 full_text = None
                 media_urls = []
                 
-                # 1. Ищем медиа в самой RSS-ленте
                 if 'media_content' in entry:
                     for m in entry.media_content:
                         if m.get('url'): media_urls.append(m['url'])
@@ -185,12 +184,10 @@ def parse_rss(conn):
                         if e.get('href') and (e.get('type', '').startswith('image') or e.get('type', '').startswith('video')):
                             media_urls.append(e['href'])
 
-                # 2. Скачиваем страницу, чтобы вытащить текст и превью (og:image)
                 try:
                     downloaded = trafilatura.fetch_url(entry.link)
                     if downloaded:
                         full_text = trafilatura.extract(downloaded)
-                        # Если картинок в RSS не было, ищем превью на сайте
                         if not media_urls:
                             soup = BeautifulSoup(downloaded, 'html.parser')
                             og_img = soup.find('meta', property='og:image')
@@ -204,16 +201,16 @@ def parse_rss(conn):
                 if not is_sent(conn, t_hash):
                     send_to_telegram(title, full_text, entry.link, media_urls)
                     mark_as_sent(conn, t_hash)
-                    time.sleep(6) # Пауза для ИИ
+                    time.sleep(6)
         except Exception as e:
             print(f"Ошибка RSS {feed_url}: {e}")
 
 def bot_loop():
     conn = setup_db()
-    print("Бот запущен! Работают международные источники и картинки...")
+    print("Бот запущен! Собираю макроэкономические новости...")
     while True:
         parse_rss(conn)
-        time.sleep(120) # Проверка раз в 2 минуты
+        time.sleep(120)
 
 app = Flask(__name__)
 
