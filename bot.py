@@ -4,30 +4,32 @@ import sqlite3
 import time
 from deep_translator import GoogleTranslator
 import trafilatura
+import threading
+import os
+from flask import Flask
 
 # --- НАСТРОЙКИ ---
-# ВСТАВЬ СЮДА СВОЙ НОВЫЙ ТОКЕН (от BotFather)
-TOKEN = "9047834006:AAHpI3e9j0MuNC4Xd_5Jf82kQgTjIzn_QiI"
+# Теперь токен и ID берутся из настроек Render (Environment Variables)
+TOKEN = os.environ.get("TOKEN", "ТВОЙ_ТОКЕН_СЮДА")
+CHAT_ID = os.environ.get("CHAT_ID", "-1002451168148")
+MESSAGE_THREAD_ID = int(os.environ.get("MESSAGE_THREAD_ID", 36))
 
-# ID твоей группы и темы "Новости"
-CHAT_ID = "-1002451168148"
-MESSAGE_THREAD_ID = 36
-
-# --- ОФИЦИАЛЬНЫЕ RSS-ЛЕНТЫ (ТОЛЬКО ТРЕЙДИНГ И ЭКОНОМИКА) ---
+# --- ОФИЦИАЛЬНЫЕ RSS-ЛЕНТЫ ---
 RSS_FEEDS = [
-    "https://www.whitehouse.gov/news/feed/",          # Белый дом
-    "https://trumpstruth.org/feed",                   # Трамп
-    "http://kremlin.ru/events/all/feed",              # Кремль
-    "http://government.ru/all/rss/",                  # Правительство РФ
-    "http://www.cbr.ru/rss/RssPress",                 # Банк России
-    "https://minfin.gov.ru/rss_news?mod=news&lim=50", # Минфин РФ
-    "https://www.interfax.ru/rss.asp",                # Интерфакс
-    "http://itar-tass.com/rss/v2.xml"                 # ТАСС
+    "https://www.whitehouse.gov/news/feed/",
+    "https://trumpstruth.org/feed",
+    "http://kremlin.ru/events/all/feed",
+    "http://government.ru/all/rss/",
+    "http://www.cbr.ru/rss/RssPress",
+    "https://minfin.gov.ru/rss_news?mod=news&lim=50",
+    "https://www.interfax.ru/rss.asp",
+    "http://itar-tass.com/rss/v2.xml"
 ]
 
 # Стоп-слова (чтобы не присылать новости про монеты и спорт)
 IGNORE_KEYWORDS = ["фигурное", "монет", "коньках", "спорт"]
 
+# --- БАЗА ДАННЫХ ---
 def setup_db():
     conn = sqlite3.connect('news.db')
     cursor = conn.cursor()
@@ -45,40 +47,34 @@ def mark_as_sent(conn, link):
     cursor.execute('INSERT INTO news (link) VALUES (?)', (link,))
     conn.commit()
 
+# --- ПЕРЕВОД И ТЕКСТ ---
 def translate_to_russian(text):
     try:
-        # Если текст уже на русском, не переводим
         if any('\u0400' <= char <= '\u04FF' for char in text):
             return text
-        translated = GoogleTranslator(source='auto', target='ru').translate(text)
-        return translated
+        return GoogleTranslator(source='auto', target='ru').translate(text)
     except Exception:
         return text
 
 def extract_full_text(url):
     try:
         downloaded = trafilatura.fetch_url(url)
-        if not downloaded:
-            return None
-        text = trafilatura.extract(downloaded)
-        return text
+        return trafilatura.extract(downloaded) if downloaded else None
     except Exception as e:
-        print(f"Ошибка извлечения текста: {e}")
+        print(f"Ошибка текста: {e}")
         return None
 
+# --- ОТПРАВКА В ТЕЛЕГРАМ ---
 def send_to_telegram(title, link):
     translated_title = translate_to_russian(title)
     
-    # Проверяем на стоп-слова (фигурное катание и т.д.)
+    # Проверка на стоп-слова
     for word in IGNORE_KEYWORDS:
         if word in translated_title.lower():
-            print(f"Пропущено (стоп-слово): {translated_title}")
             return
 
     full_text = extract_full_text(link)
-    
     if full_text:
-        # Обрезаем текст, чтобы не превысить лимиты Telegram
         translated_text = translate_to_russian(full_text[:3000]) 
         message = f"<b>{translated_title}</b>\n\n{translated_text}\n\n<a href='{link}'>Источник</a>"
     else:
@@ -90,15 +86,15 @@ def send_to_telegram(title, link):
         "text": message,
         "parse_mode": "HTML",
         "message_thread_id": MESSAGE_THREAD_ID,
-        "disable_web_page_preview": True # Отключаем превью ссылок
+        "disable_web_page_preview": True
     }
     try:
-        response = requests.post(url, json=payload)
-        response.raise_for_status()
+        requests.post(url, json=payload).raise_for_status()
     except Exception as e:
-        print(f"Ошибка отправки в ТГ: {e}")
+        print(f"Ошибка отправки: {e}")
 
-def main():
+# --- ЛОГИКА БОТА ---
+def bot_loop():
     conn = setup_db()
     print("Бот запущен! Проверяю новости...")
     while True:
@@ -114,8 +110,22 @@ def main():
                         print(f"Отправлено: {title}")
                         time.sleep(5)
             except Exception as e:
-                print(f"Ошибка парсинга {feed_url}: {e}")
+                print(f"Ошибка парсинга: {e}")
         time.sleep(60)
 
+# --- ВЕБ-СЕРВЕР (Чтобы Render дал бесплатный тариф) ---
+app = Flask(__name__)
+
+@app.route('/')
+def home():
+    return "Bot is alive!"
+
 if __name__ == "__main__":
-    main()
+    # Запускаем бота в фоновом потоке
+    bot_thread = threading.Thread(target=bot_loop)
+    bot_thread.daemon = True
+    bot_thread.start()
+
+    # Запускаем веб-сервер
+    port = int(os.environ.get("PORT", 5000))
+    app.run(host='0.0.0.0', port=port)
