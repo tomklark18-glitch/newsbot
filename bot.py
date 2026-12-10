@@ -55,13 +55,8 @@ def analyze_with_ai(text):
     if not text or len(text) < 100:
         return text 
 
-    # Исправленный и проверенный URL API Groq
     url = "https://api.groq.com/openai/v1/chat/completions"
-    
-    headers = {
-        "Authorization": f"Bearer {GROQ_API_KEY.strip()}", 
-        "Content-Type": "application/json"
-    }
+    headers = {"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"}
     
     prompt = f"""Ты профессиональный трейдер и новостной аналитик. Проанализируй эту новость.
 1. Выдели САМУЮ СУТЬ в виде 2-3 коротких пунктов (используй маркер •). Только факты, цифры и имена.
@@ -71,7 +66,7 @@ def analyze_with_ai(text):
 Текст новости: {text[:3000]}"""
     
     payload = {
-        "model": "llama-3.3-70b-versatile",
+        "model": "openai/gpt-oss-120b", # Новая модель
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0.1,
         "max_tokens": 300
