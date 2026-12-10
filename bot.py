@@ -55,6 +55,10 @@ def analyze_with_ai(text):
     if not text or len(text) < 100:
         return text 
 
+    # Защита от русских букв в ключе
+    if not GROQ_API_KEY or not GROQ_API_KEY.startswith("gsk_"):
+        return "⚠️ [Ошибка: Ключ GROQ_API_KEY не добавлен в Render или вставлен неверно!]"
+
     url = "https://api.groq.com/openai/v1/chat/completions"
     headers = {"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"}
     
@@ -66,7 +70,7 @@ def analyze_with_ai(text):
 Текст новости: {text[:3000]}"""
     
     payload = {
-        "model": "llama-3.1-8b-instant",  # Более стабильная модель
+        "model": "llama-3.1-8b-instant",
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0.1,
         "max_tokens": 300
@@ -78,11 +82,10 @@ def analyze_with_ai(text):
         result = response.json()
         return result['choices'][0]['message']['content'].strip()
     except Exception as e:
-        # ТЕПЕРЬ МЫ ВЫВЕДЕМ ОШИБКУ ПРЯМО В ТЕЛЕГРАМ
-        error_msg = str(e)[:100] # Берем первые 100 символов ошибки
+        error_msg = str(e)[:100]
         print(f"Ошибка ИИ Groq: {error_msg}")
         sentences = re.split(r'(?<=[.!?]) +', text)
-        return f"⚠️ [Ошибка ИИ: {error_msg}] " + " ".join(sentences[:2]) + "..."
+        return f"⚠️ [Ошибка API: {error_msg}] " + " ".join(sentences[:2]) + "..."
 
 def translate_to_russian(text):
     if not text: return ""
