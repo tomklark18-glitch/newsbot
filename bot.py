@@ -56,7 +56,7 @@ def mark_as_sent(conn, text_hash):
     cursor.execute('INSERT INTO news (text_hash) VALUES (?)', (text_hash,))
     conn.commit()
 
-# --- ИИ АНАЛИЗ (Строгий шаблон) ---
+# --- ИИ АНАЛИЗ (Перевод + Выжимка в одном лице) ---
 def analyze_with_ai(text):
     if not text or len(text) < 50:
         return None
@@ -67,8 +67,11 @@ def analyze_with_ai(text):
     url = "https://api.groq.com/openai/v1/chat/completions"
     headers = {"Authorization": f"Bearer {GROQ_API_KEY.strip()}", "Content-Type": "application/json"}
     
-    # ЖЕСТКИЙ ПРОМПТ: Убираем воду, списки и простыни.
-    prompt = f"""Ты профессиональный трейдер. Сделай выжимку из текста ниже.
+    # ЖЕСТКИЙ ПРОМПТ: Переводим и анализируем одновременно
+    prompt = f"""Ты профессиональный трейдер. Проанализируй текст ниже.
+Если текст на английском языке, ПЕРЕВЕДИ его и сделай выжимку. 
+Пиши итоговый ответ СТРОГО НА РУССКОМ ЯЗЫКЕ.
+
 Строго придерживайся формата:
 • [Суть 1 - самое важное]
 • [Суть 2 - цифры/детали]
@@ -89,16 +92,17 @@ def analyze_with_ai(text):
     }
     
     try:
-        response = requests.post(url, headers=headers, json=payload, timeout=20) # Увеличили таймаут
+        response = requests.post(url, headers=headers, json=payload, timeout=20)
         response.raise_for_status()
         result = response.json()
         ai_text = result['choices'][0]['message']['content'].strip()
         return ai_text if ai_text else None
     except Exception as e:
-        print(f"Ошибка ИИ Groq (возможно лимит): {e}")
+        print(f"Ошибка ИИ Groq: {e}")
         return None
 
 def translate_to_russian(text):
+    # Оставляем только для перевода ЗАГОЛОВКОВ
     if not text: return ""
     try:
         if any('\u0400' <= char <= '\u04FF' for char in text): return text
@@ -115,11 +119,10 @@ def clean_raw_text(text):
 def send_to_telegram(title, text, link, media_urls=None):
     translated_title = translate_to_russian(title)
     cleaned_text = clean_raw_text(text)
-    translated_text = translate_to_russian(cleaned_text)
     
-    ai_analysis = analyze_with_ai(translated_text)
+    # ВАЖНО: Мы больше не переводим текст через Google, а отдаем оригинал в ИИ
+    ai_analysis = analyze_with_ai(cleaned_text)
     
-    # ЗАЩИТА: Если ИИ упал, мы НЕ отправляем сырой текст. Только заголовок и ссылку.
     if ai_analysis:
         caption = f"<b>{translated_title}</b>\n\n{ai_analysis}"
     else:
@@ -196,13 +199,13 @@ def parse_rss(conn):
                 if not is_sent(conn, t_hash):
                     send_to_telegram(title, full_text, entry.link, media_urls)
                     mark_as_sent(conn, t_hash)
-                    time.sleep(10) # Увеличили паузу до 10 секунд, чтобы не ловить лимиты Groq
+                    time.sleep(10)
         except Exception as e:
             print(f"Ошибка RSS {feed_url}: {e}")
 
 def bot_loop():
     conn = setup_db()
-    print("Бот запущен! Анализируем новости...")
+    print("Бот запущен! Переводим и анализируем...")
     while True:
         parse_rss(conn)
         time.sleep(120)
