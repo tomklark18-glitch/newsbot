@@ -4,4 +4,3 @@ deep-translator
 trafilatura
 flask
 beautifulsoup4
-google-generativeai
