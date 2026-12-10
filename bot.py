@@ -50,38 +50,51 @@ def mark_as_sent(conn, text_hash):
     cursor.execute('INSERT INTO news (text_hash) VALUES (?)', (text_hash,))
     conn.commit()
 
-# --- ИИ АНАЛИЗ (Llama 3.3 70B) ---
+# --- ИИ АНАЛИЗ (Строгий шаблон) ---
 def analyze_with_ai(text):
-    if not text or len(text) < 100:
-        return text 
+    if not text or len(text) < 50:
+        return None # Если текста нет, ИИ не вызываем
+
+    if not GROQ_API_KEY or not GROQ_API_KEY.startswith("gsk_"):
+        return "⚠️ Ошибка: Ключ API не настроен."
 
     url = "https://api.groq.com/openai/v1/chat/completions"
-    headers = {"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"}
+    headers = {"Authorization": f"Bearer {GROQ_API_KEY.strip()}", "Content-Type": "application/json"}
     
-    prompt = f"""Ты профессиональный трейдер и новостной аналитик. Проанализируй эту новость.
-1. Выдели САМУЮ СУТЬ в виде 2-3 коротких пунктов (используй маркер •). Только факты, цифры и имена.
-2. Оцени тональность новости для рынка (выбери одно): 📈 Позитив, 📉 Негатив, ➖ Нейтрально.
-3. Одним коротким предложением напиши, как на это отреагируют "хомяки" (толпа).
-Пиши максимально кратко, без воды. 
-Текст новости: {text[:3000]}"""
+    # Строгий промпт, чтобы ИИ не писал отсебятину
+    prompt = f"""Ты профессиональный трейдер и новостной аналитик. 
+Проанализируй текст ниже и выдай ответ СТРОГО по следующему шаблону (без своих вводных слов):
+
+• [Факт 1 - самое важное]
+• [Факт 2 - цифры или детали]
+
+📊 Тональность: [выбери ровно одно: 📈 Позитив / 📉 Негатив / ➖ Нейтрально]
+🐹 Реакция хомяков: [одно короткое предложение, как отреагирует толпа]
+
+Текст новости:
+{text[:3000]}"""
     
     payload = {
-        "model": "openai/gpt-oss-120b", # Новая модель
+        "model": "openai/gpt-oss-120b",
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0.1,
-        "max_tokens": 300
+        "max_tokens": 500 # Увеличили лимит, чтобы не обрывалось
     }
     
     try:
         response = requests.post(url, headers=headers, json=payload, timeout=15)
         response.raise_for_status()
         result = response.json()
-        return result['choices'][0]['message']['content'].strip()
+        ai_text = result['choices'][0]['message']['content'].strip()
+        
+        # Если ИИ вернул пустоту
+        if not ai_text:
+            return None
+        return ai_text
+        
     except Exception as e:
-        error_msg = str(e)[:150]
-        print(f"Ошибка ИИ Groq: {error_msg}")
-        sentences = re.split(r'(?<=[.!?]) +', text)
-        return f"⚠️ [Ошибка API: {error_msg}] " + " ".join(sentences[:2]) + "..."
+        print(f"Ошибка ИИ Groq: {e}")
+        return None # В случае ошибки возвращаем None, чтобы сработал запасной вариант
 
 def translate_to_russian(text):
     if not text: return ""
@@ -103,15 +116,26 @@ def send_to_telegram(title, text, link, media_urls=None):
     cleaned_text = clean_raw_text(text)
     translated_text = translate_to_russian(cleaned_text)
     
+    # Запускаем ИИ
     ai_analysis = analyze_with_ai(translated_text)
     
-    for word in IGNORE_KEYWORDS:
-        if word in translated_title.lower() or word in ai_analysis.lower():
-            return
+    # Защита от пустых сообщений
+    if ai_analysis:
+        caption = f"<b>{translated_title}</b>\n\n{ai_analysis}"
+    else:
+        # Если ИИ не смог, отправляем хотя бы первые 2 предложения оригинала
+        sentences = re.split(r'(?<=[.!?]) +', translated_text)
+        fallback_text = " ".join(sentences[:2]) + "..." if sentences else "Подробности по ссылке."
+        caption = f"<b>{translated_title}</b>\n\n{fallback_text}"
 
-    caption = f"<b>{translated_title}</b>\n\n{ai_analysis}"
     if link: caption += f"\n\n<a href='{link}'>Источник</a>"
 
+    # Фильтр стоп-слов
+    for word in IGNORE_KEYWORDS:
+        if word in translated_title.lower() or word in caption.lower():
+            return
+
+    # Отправка медиа или текста
     if media_urls:
         media_urls = media_urls[:3] 
         if len(media_urls) == 1:
@@ -203,7 +227,7 @@ def parse_telegram(conn):
 
 def bot_loop():
     conn = setup_db()
-    print("Бот запущен! Llama 3.3 анализирует новости...")
+    print("Бот запущен! Анализируем новости по строгому шаблону...")
     while True:
         parse_rss(conn)
         parse_telegram(conn)
