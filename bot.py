@@ -50,12 +50,12 @@ def mark_as_sent(conn, text_hash):
     cursor.execute('INSERT INTO news (text_hash) VALUES (?)', (text_hash,))
     conn.commit()
 
-# --- ИИ GROQ ДЛЯ ГЛУБОКОГО АНАЛИЗА ---
+# --- ИИ АНАЛИЗ (Llama 3.3 70B) ---
 def analyze_with_ai(text):
     if not text or len(text) < 100:
         return text 
 
-    # Защита от русских букв в ключе
+    # Простая проверка: если ключа нет или он не начинается на gsk_
     if not GROQ_API_KEY or not GROQ_API_KEY.startswith("gsk_"):
         return "⚠️ [Ошибка: Ключ GROQ_API_KEY не добавлен в Render или вставлен неверно!]"
 
@@ -70,7 +70,7 @@ def analyze_with_ai(text):
 Текст новости: {text[:3000]}"""
     
     payload = {
-        "model": "llama-3.1-8b-instant",
+        "model": "llama-3.3-70b-versatile", # Более мощная модель
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0.1,
         "max_tokens": 300
@@ -107,7 +107,6 @@ def send_to_telegram(title, text, link, media_urls=None):
     cleaned_text = clean_raw_text(text)
     translated_text = translate_to_russian(cleaned_text)
     
-    # Отдаем текст ИИ для анализа
     ai_analysis = analyze_with_ai(translated_text)
     
     for word in IGNORE_KEYWORDS:
@@ -170,7 +169,7 @@ def parse_rss(conn):
                     
                     send_to_telegram(title, full_text, entry.link, media_urls)
                     mark_as_sent(conn, t_hash)
-                    time.sleep(6) # Пауза для ИИ
+                    time.sleep(6)
         except Exception as e:
             print(f"Ошибка RSS: {e}")
 
