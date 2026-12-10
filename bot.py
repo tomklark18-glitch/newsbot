@@ -55,12 +55,13 @@ def analyze_with_ai(text):
     if not text or len(text) < 100:
         return text 
 
-    # Простая проверка: если ключа нет или он не начинается на gsk_
-    if not GROQ_API_KEY or not GROQ_API_KEY.startswith("gsk_"):
-        return "⚠️ [Ошибка: Ключ GROQ_API_KEY не добавлен в Render или вставлен неверно!]"
-
+    # Исправленный и проверенный URL API Groq
     url = "https://api.groq.com/openai/v1/chat/completions"
-    headers = {"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"}
+    
+    headers = {
+        "Authorization": f"Bearer {GROQ_API_KEY.strip()}", 
+        "Content-Type": "application/json"
+    }
     
     prompt = f"""Ты профессиональный трейдер и новостной аналитик. Проанализируй эту новость.
 1. Выдели САМУЮ СУТЬ в виде 2-3 коротких пунктов (используй маркер •). Только факты, цифры и имена.
@@ -70,7 +71,7 @@ def analyze_with_ai(text):
 Текст новости: {text[:3000]}"""
     
     payload = {
-        "model": "llama-3.3-70b-versatile", # Более мощная модель
+        "model": "llama-3.3-70b-versatile",
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0.1,
         "max_tokens": 300
@@ -82,7 +83,7 @@ def analyze_with_ai(text):
         result = response.json()
         return result['choices'][0]['message']['content'].strip()
     except Exception as e:
-        error_msg = str(e)[:100]
+        error_msg = str(e)[:150]
         print(f"Ошибка ИИ Groq: {error_msg}")
         sentences = re.split(r'(?<=[.!?]) +', text)
         return f"⚠️ [Ошибка API: {error_msg}] " + " ".join(sentences[:2]) + "..."
