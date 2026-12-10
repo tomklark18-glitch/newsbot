@@ -17,7 +17,7 @@ CHAT_ID = os.environ.get("CHAT_ID", "-1002451168148")
 MESSAGE_THREAD_ID = int(os.environ.get("MESSAGE_THREAD_ID", 36))
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "ТВОЙ_КЛЮЧ_GROQ")
 
-# --- ИСТОЧНИКИ (Россия + США + Международные) ---
+# --- ИСТОЧНИКИ ---
 RSS_FEEDS = [
     # Россия
     "http://kremlin.ru/events/all/feed",
@@ -25,16 +25,11 @@ RSS_FEEDS = [
     "http://www.cbr.ru/rss/RssPress",
     "http://itar-tass.com/rss/v2.xml",
     
-    # США (Ключевые для трейдинга)
+    # США (Макроэкономика)
     "https://www.federalreserve.gov/feeds/press_all.xml", # ФРС
     "https://home.treasury.gov/rss/press.xml",            # Минфин США
     "https://www.bls.gov/feed/bls_latest.rss",            # BLS (инфляция, занятость)
-    "https://www.bea.gov/rss/news.xml",                   # BEA (ВВП)
-    "https://www.sec.gov/news/pressreleases.rss",         # SEC (регуляции)
-    "https://moxie.foxnews.com/google-publisher/politics.xml", # Fox News
-    
-    # Международные
-    "https://www.ecb.europa.eu/rss/press.html"            # ЕЦБ
+    "https://moxie.foxnews.com/google-publisher/politics.xml" # Fox News
 ]
 
 IGNORE_KEYWORDS = ["фигурное", "монет", "коньках", "спорт"]
@@ -61,7 +56,7 @@ def mark_as_sent(conn, text_hash):
     cursor.execute('INSERT INTO news (text_hash) VALUES (?)', (text_hash,))
     conn.commit()
 
-# --- ИИ АНАЛИЗ (Строгий шаблон, модель Llama 3.3) ---
+# --- ИИ АНАЛИЗ (Строгий шаблон) ---
 def analyze_with_ai(text):
     if not text or len(text) < 50:
         return None
@@ -72,35 +67,35 @@ def analyze_with_ai(text):
     url = "https://api.groq.com/openai/v1/chat/completions"
     headers = {"Authorization": f"Bearer {GROQ_API_KEY.strip()}", "Content-Type": "application/json"}
     
-    prompt = f"""Ты профессиональный трейдер и новостной аналитик. 
-Проанализируй текст ниже и выдай ответ СТРОГО по следующему шаблону:
+    # ЖЕСТКИЙ ПРОМПТ: Убираем воду, списки и простыни.
+    prompt = f"""Ты профессиональный трейдер. Сделай выжимку из текста ниже.
+Строго придерживайся формата:
+• [Суть 1 - самое важное]
+• [Суть 2 - цифры/детали]
 
-• [Факт 1 - самое важное]
-• [Факт 2 - цифры или детали]
+📊 Тональность: [📈 Позитив / 📉 Негатив / ➖ Нейтрально]
+🐹 Хомяки: [1 предложение, как отреагирует толпа]
 
-📊 Тональность: [выбери ровно одно: 📈 Позитив / 📉 Негатив / ➖ Нейтрально]
-🐹 Хомяки: [одно короткое предложение, как отреагирует толпа]
-
-ВАЖНО: Если текст представляет собой длинный список технических номеров, кодов или облигаций, НЕ ПЕРЕЧИСЛЯЙ их. Напиши кратко: "• Внесены технические изменения в реестр/список".
-
-Текст новости:
-{text[:3000]}"""
+ПРАВИЛА:
+1. Если это список имен, облигаций или технических кодов — напиши "• Внесены технические изменения / Опубликован документ" и НЕ перечисляй их.
+2. Никаких приветствий, вводных слов и длинных цитат. Только суть.
+3. Текст новости (обрезан до 1500 символов): {text[:1500]}"""
     
     payload = {
         "model": "llama-3.3-70b-versatile",
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0.1,
-        "max_tokens": 500
+        "max_tokens": 300
     }
     
     try:
-        response = requests.post(url, headers=headers, json=payload, timeout=15)
+        response = requests.post(url, headers=headers, json=payload, timeout=20) # Увеличили таймаут
         response.raise_for_status()
         result = response.json()
         ai_text = result['choices'][0]['message']['content'].strip()
         return ai_text if ai_text else None
     except Exception as e:
-        print(f"Ошибка ИИ Groq: {e}")
+        print(f"Ошибка ИИ Groq (возможно лимит): {e}")
         return None
 
 def translate_to_russian(text):
@@ -124,12 +119,11 @@ def send_to_telegram(title, text, link, media_urls=None):
     
     ai_analysis = analyze_with_ai(translated_text)
     
+    # ЗАЩИТА: Если ИИ упал, мы НЕ отправляем сырой текст. Только заголовок и ссылку.
     if ai_analysis:
         caption = f"<b>{translated_title}</b>\n\n{ai_analysis}"
     else:
-        sentences = re.split(r'(?<=[.!?]) +', translated_text)
-        fallback_text = " ".join(sentences[:2]) + "..." if sentences else "Подробности по ссылке."
-        caption = f"<b>{translated_title}</b>\n\n{fallback_text}"
+        caption = f"<b>{translated_title}</b>\n\n<i>Не удалось сгенерировать выжимку (лимит ИИ). Нажмите на источник для прочтения.</i>"
 
     if link: caption += f"\n\n<a href='{link}'>Источник</a>"
 
@@ -137,6 +131,7 @@ def send_to_telegram(title, text, link, media_urls=None):
         if word in translated_title.lower() or word in caption.lower():
             return
 
+    # ОТПРАВКА
     if media_urls:
         media_urls = media_urls[:3] 
         if len(media_urls) == 1:
@@ -201,13 +196,13 @@ def parse_rss(conn):
                 if not is_sent(conn, t_hash):
                     send_to_telegram(title, full_text, entry.link, media_urls)
                     mark_as_sent(conn, t_hash)
-                    time.sleep(6)
+                    time.sleep(10) # Увеличили паузу до 10 секунд, чтобы не ловить лимиты Groq
         except Exception as e:
             print(f"Ошибка RSS {feed_url}: {e}")
 
 def bot_loop():
     conn = setup_db()
-    print("Бот запущен! Собираю макроэкономические новости...")
+    print("Бот запущен! Анализируем новости...")
     while True:
         parse_rss(conn)
         time.sleep(120)
