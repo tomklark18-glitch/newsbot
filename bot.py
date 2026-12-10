@@ -25,7 +25,7 @@ RSS_FEEDS = [
     "http://government.ru/all/rss/",
     "http://www.cbr.ru/rss/RssPress",
     "http://itar-tass.com/rss/v2.xml",
-    
+
     # США (Макроэкономика)
     "https://www.federalreserve.gov/feeds/press_all.xml",
     "https://home.treasury.gov/rss/press.xml",
@@ -35,6 +35,7 @@ RSS_FEEDS = [
 
 IGNORE_KEYWORDS = ["фигурное", "монет", "коньках", "спорт"]
 
+
 # --- БАЗА ДАННЫХ ---
 def setup_db():
     conn = sqlite3.connect('news.db', check_same_thread=False)
@@ -43,36 +44,38 @@ def setup_db():
     conn.commit()
     return conn
 
+
 def get_hash(text):
     clean_text = re.sub(r'\s+', ' ', text).strip()[:200]
     return hashlib.md5(clean_text.encode('utf-8')).hexdigest()
+
 
 def is_sent(conn, text_hash):
     cursor = conn.cursor()
     cursor.execute('SELECT 1 FROM news WHERE text_hash = ?', (text_hash,))
     return cursor.fetchone() is not None
 
+
 def mark_as_sent(conn, text_hash):
     cursor = conn.cursor()
     cursor.execute('INSERT OR IGNORE INTO news (text_hash) VALUES (?)', (text_hash,))
     conn.commit()
 
+
 # --- ИИ АНАЛИЗ (Google Gemini 2.5 Flash) ---
 def analyze_with_ai(title, text):
     content_to_analyze = text if (text and len(text.strip()) > 15) else title
     if not content_to_analyze:
-        return None, "Пустой текст новости"
+        return None, "Пустой текст"
 
     api_key = GEMINI_API_KEY.strip()
     if not api_key or not api_key.startswith("AIza"):
-        return None, "Не указан ключ GEMINI_API_KEY в настройках Render"
+        return None, "Не настроен GEMINI_API_KEY"
 
-    url = (
-        "https://googleapis.com"
-        "gemini-2.5-flash:generateContent?key=" + api_key
-    )
+    base_url = "https://googleapis.com"
+    url = f"{base_url}?key={api_key}"
     headers = {"Content-Type": "application/json"}
-    
+
     prompt = f"""Ты профессиональный трейдер. Проанализируй новость ниже.
 Если текст на английском языке, ПЕРЕВЕДИ его и сделай выжимку.
 Пиши итоговый ответ СТРОГО НА РУССКОМ ЯЗЫКЕ.
@@ -99,17 +102,16 @@ def analyze_with_ai(title, text):
             "maxOutputTokens": 400
         }
     }
-    
+
     try:
         response = requests.post(url, headers=headers, json=payload, timeout=25)
         if response.status_code == 429:
             time.sleep(10)
-            return None, "Превышена частота запросов (429)"
+            return None, "Лимит запросов (429)"
         if response.status_code != 200:
-            err_msg = response.text[:120]
-            print(f"Ошибка Gemini {response.status_code}: {err_msg}")
+            print(f"Ошибка Gemini {response.status_code}: {response.text[:150]}")
             return None, f"Ошибка API ({response.status_code})"
-            
+
         result = response.json()
         candidates = result.get('candidates', [])
         if candidates and 'content' in candidates[0]:
@@ -123,6 +125,7 @@ def analyze_with_ai(title, text):
         print(f"Ошибка соединения с Gemini: {e}")
         return None, "Сбой соединения с API"
 
+
 def translate_to_russian(text):
     if not text:
         return ""
@@ -131,10 +134,11 @@ def translate_to_russian(text):
             return text
         try:
             return GoogleTranslator(source='auto', target='ru').translate(text)
-        except:
+        except Exception:
             return MyMemoryTranslator(source='en-US', target='ru-RU').translate(text)
-    except:
+    except Exception:
         return text
+
 
 def clean_raw_text(text):
     if not text:
@@ -143,18 +147,18 @@ def clean_raw_text(text):
     text = re.sub(r'\n+', '\n', text).strip()
     return text
 
+
 def send_to_telegram(title, text, link, media_urls=None):
     translated_title = translate_to_russian(title)
     cleaned_text = clean_raw_text(text)
 
-    # Проверяем стоп-слова ДО запроса к ИИ
     for word in IGNORE_KEYWORDS:
         if word in translated_title.lower() or word in cleaned_text[:500].lower():
             return
 
     ai_analysis, error_reason = analyze_with_ai(title, cleaned_text)
     safe_title = html.escape(translated_title)
-    
+
     if ai_analysis:
         safe_analysis = html.escape(ai_analysis)
         caption = f"<b>{safe_title}</b>\n\n{safe_analysis}"
@@ -172,10 +176,22 @@ def send_to_telegram(title, text, link, media_urls=None):
             media_url = media_urls[0]
             if media_url.endswith('.mp4') or 'video' in media_url:
                 url = f"{tg_base}/sendVideo"
-                payload = {"chat_id": CHAT_ID, "video": media_url, "caption": caption[:1024], "parse_mode": "HTML", "message_thread_id": MESSAGE_THREAD_ID}
+                payload = {
+                    "chat_id": CHAT_ID,
+                    "video": media_url,
+                    "caption": caption[:1024],
+                    "parse_mode": "HTML",
+                    "message_thread_id": MESSAGE_THREAD_ID
+                }
             else:
                 url = f"{tg_base}/sendPhoto"
-                payload = {"chat_id": CHAT_ID, "photo": media_url, "caption": caption[:1024], "parse_mode": "HTML", "message_thread_id": MESSAGE_THREAD_ID}
+                payload = {
+                    "chat_id": CHAT_ID,
+                    "photo": media_url,
+                    "caption": caption[:1024],
+                    "parse_mode": "HTML",
+                    "message_thread_id": MESSAGE_THREAD_ID
+                }
             try:
                 requests.post(url, json=payload, timeout=15)
             except Exception as e:
@@ -184,22 +200,39 @@ def send_to_telegram(title, text, link, media_urls=None):
         else:
             url = f"{tg_base}/sendMediaGroup"
             media = [{"type": "video" if m.endswith('.mp4') else "photo", "media": m} for m in media_urls]
-            payload = {"chat_id": CHAT_ID, "media": media, "message_thread_id": MESSAGE_THREAD_ID}
+            payload = {
+                "chat_id": CHAT_ID,
+                "media": media,
+                "message_thread_id": MESSAGE_THREAD_ID
+            }
             try:
                 requests.post(url, json=payload, timeout=15)
                 url_msg = f"{tg_base}/sendMessage"
-                payload_msg = {"chat_id": CHAT_ID, "text": caption[:4096], "parse_mode": "HTML", "message_thread_id": MESSAGE_THREAD_ID, "disable_web_page_preview": True}
+                payload_msg = {
+                    "chat_id": CHAT_ID,
+                    "text": caption[:4096],
+                    "parse_mode": "HTML",
+                    "message_thread_id": MESSAGE_THREAD_ID,
+                    "disable_web_page_preview": True
+                }
                 requests.post(url_msg, json=payload_msg, timeout=15)
             except Exception as e:
                 print(f"Ошибка альбома: {e}")
             return
 
     url = f"{tg_base}/sendMessage"
-    payload = {"chat_id": CHAT_ID, "text": caption[:4096], "parse_mode": "HTML", "message_thread_id": MESSAGE_THREAD_ID, "disable_web_page_preview": False}
+    payload = {
+        "chat_id": CHAT_ID,
+        "text": caption[:4096],
+        "parse_mode": "HTML",
+        "message_thread_id": MESSAGE_THREAD_ID,
+        "disable_web_page_preview": False
+    }
     try:
         requests.post(url, json=payload, timeout=15)
     except Exception as e:
         print(f"Ошибка текста: {e}")
+
 
 def parse_rss(conn):
     for feed_url in RSS_FEEDS:
@@ -210,7 +243,7 @@ def parse_rss(conn):
                 link = entry.get('link', '')
                 full_text = None
                 media_urls = []
-                
+
                 if 'media_content' in entry:
                     for m in entry.media_content:
                         if m.get('url'):
@@ -220,7 +253,6 @@ def parse_rss(conn):
                         if e.get('href') and (e.get('type', '').startswith('image') or e.get('type', '').startswith('video')):
                             media_urls.append(e['href'])
 
-                # 1. Скачиваем полную статью по ссылке
                 if link:
                     try:
                         downloaded = trafilatura.fetch_url(link)
@@ -231,10 +263,9 @@ def parse_rss(conn):
                                 og_img = soup.find('meta', property='og:image')
                                 if og_img and og_img.get('content'):
                                     media_urls.append(og_img['content'])
-                    except:
+                    except Exception:
                         pass
 
-                # 2. Если сайт не пустил парсер, берём описание из самого RSS
                 if not full_text:
                     raw_rss = ""
                     if 'content' in entry and entry.content:
@@ -244,10 +275,6 @@ def parse_rss(conn):
                     if raw_rss:
                         soup = BeautifulSoup(raw_rss, 'html.parser')
                         full_text = soup.get_text(separator=' ', strip=True)
-                
+
                 text_to_hash = f"{title}_{full_text[:100]}" if full_text else title
                 t_hash = get_hash(text_to_hash)
-
-                if not is_sent(conn, t_hash):
-                    send_to_telegram(title, full_text, link, media_urls)
-                    mark_as_sent(conn, t_hash)
