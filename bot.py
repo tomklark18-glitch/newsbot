@@ -10,17 +10,12 @@ from deep_translator import GoogleTranslator, MyMemoryTranslator
 from flask import Flask
 from bs4 import BeautifulSoup
 import trafilatura
-import google.generativeai as genai
 
 # --- НАСТРОЙКИ ---
 TOKEN = os.environ.get("TOKEN", "ТВОЙ_ТОКЕН_СЮДА")
 CHAT_ID = os.environ.get("CHAT_ID", "-1002451168148")
 MESSAGE_THREAD_ID = int(os.environ.get("MESSAGE_THREAD_ID", 36))
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "ТВОЙ_КЛЮЧ_СЮДА")
-
-# Настраиваем Gemini
-if GEMINI_API_KEY != "ТВОЙ_КЛЮЧ_СЮДА":
-    genai.configure(api_key=GEMINI_API_KEY)
+GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "ТВОЙ_КЛЮЧ_GROQ")
 
 RSS_FEEDS = [
     "http://kremlin.ru/events/all/feed",
@@ -37,44 +32,59 @@ IGNORE_KEYWORDS = ["фигурное", "монет", "коньках", "спор
 def setup_db():
     conn = sqlite3.connect('news.db')
     cursor = conn.cursor()
-    cursor.execute('''CREATE TABLE IF NOT EXISTS news (title_hash TEXT PRIMARY KEY)''')
+    cursor.execute('''CREATE TABLE IF NOT EXISTS news (text_hash TEXT PRIMARY KEY)''')
     conn.commit()
     return conn
 
-def get_hash(title):
-    return hashlib.md5(title.encode('utf-8')).hexdigest()
+def get_hash(text):
+    clean_text = re.sub(r'\s+', ' ', text).strip()[:200]
+    return hashlib.md5(clean_text.encode('utf-8')).hexdigest()
 
-def is_sent(conn, title_hash):
+def is_sent(conn, text_hash):
     cursor = conn.cursor()
-    cursor.execute('SELECT 1 FROM news WHERE title_hash = ?', (title_hash,))
+    cursor.execute('SELECT 1 FROM news WHERE text_hash = ?', (text_hash,))
     return cursor.fetchone() is not None
 
-def mark_as_sent(conn, title_hash):
+def mark_as_sent(conn, text_hash):
     cursor = conn.cursor()
-    cursor.execute('INSERT INTO news (title_hash) VALUES (?)', (title_hash,))
+    cursor.execute('INSERT INTO news (text_hash) VALUES (?)', (text_hash,))
     conn.commit()
 
-# --- ИИ GEMINI ДЛЯ ВЫЖИМКИ ---
-def summarize_with_ai(text):
-    if not text or len(text) < 150:
+# --- ИИ GROQ ДЛЯ ГЛУБОКОГО АНАЛИЗА ---
+def analyze_with_ai(text):
+    if not text or len(text) < 100:
         return text 
 
+    url = "https://api.groq.com/openai/v1/chat/completions"
+    headers = {"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"}
+    
+    # Промпт (инструкция) для ИИ
+    prompt = f"""Ты профессиональный трейдер и новостной аналитик. Проанализируй эту новость.
+1. Выдели САМУЮ СУТЬ в виде 2-3 коротких пунктов (используй маркер •). Только факты, цифры и имена.
+2. Оцени тональность новости для рынка (выбери одно):
+   📈 Позитив (бычий сигнал)
+   📉 Негатив (медвежий сигнал)
+   ➖ Нейтрально (без явного влияния)
+3. Одним коротким предложением напиши, как на это отреагируют "хомяки" (толпа).
+Пиши максимально кратко, без воды. 
+Текст новости: {text[:4000]}"""
+    
+    payload = {
+        "model": "llama-3.3-70b-versatile", # Самая умная бесплатная модель
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0.1,
+        "max_tokens": 400
+    }
+    
     try:
-        model = genai.GenerativeModel('gemini-1.5-flash')
-        prompt = f"""Ты профессиональный финансовый и новостной редактор. 
-Сделай краткую выжимку из этого текста на русском языке. 
-Выдели только самые важные факты (что произошло, кто участвовал, какие цифры).
-Убери весь мусор, технические данные (URL, ID), приветствия и болтовню.
-Оформи ответ в виде 2-4 пунктов с эмодзи. Будь максимально кратким.
-Текст: {text[:3000]}"""
-        
-        response = model.generate_content(prompt)
-        return response.text.strip()
+        response = requests.post(url, headers=headers, json=payload, timeout=15)
+        response.raise_for_status()
+        result = response.json()
+        return result['choices'][0]['message']['content'].strip()
     except Exception as e:
-        print(f"Ошибка ИИ: {e}")
-        # Если ИИ упал, возвращаем просто первые 3 предложения
+        print(f"Ошибка ИИ Groq: {e}")
         sentences = re.split(r'(?<=[.!?]) +', text)
-        return " ".join(sentences[:3]) + "..."
+        return "⚠️ [ИИ недоступен] " + " ".join(sentences[:2]) + "..."
 
 def translate_to_russian(text):
     if not text: return ""
@@ -84,7 +94,6 @@ def translate_to_russian(text):
         except: return MyMemoryTranslator(source='en-US', target='ru-RU').translate(text)
     except: return text
 
-# --- ОЧИСТКА ТЕКСТА ОТ МУСОРА ---
 def clean_raw_text(text):
     if not text: return ""
     text = re.sub(r'Quote post from.*?\n', '', text, flags=re.DOTALL)
@@ -92,22 +101,20 @@ def clean_raw_text(text):
     text = re.sub(r'\n+', '\n', text).strip()
     return text
 
-# --- ОТПРАВКА В ТЕЛЕГРАМ ---
 def send_to_telegram(title, text, link, media_urls=None):
     translated_title = translate_to_russian(title)
     cleaned_text = clean_raw_text(text)
     translated_text = translate_to_russian(cleaned_text)
     
-    # Отдаем текст нейросети
-    ai_summary = summarize_with_ai(translated_text)
+    # Отдаем текст ИИ для анализа
+    ai_analysis = analyze_with_ai(translated_text)
     
     for word in IGNORE_KEYWORDS:
-        if word in translated_title.lower() or word in ai_summary.lower():
+        if word in translated_title.lower() or word in ai_analysis.lower():
             return
 
-    caption = f"<b>{translated_title}</b>\n\n{ai_summary}"
-    if link:
-        caption += f"\n\n<a href='{link}'>Источник</a>"
+    caption = f"<b>{translated_title}</b>\n\n{ai_analysis}"
+    if link: caption += f"\n\n<a href='{link}'>Источник</a>"
 
     if media_urls:
         media_urls = media_urls[:3] 
@@ -139,42 +146,33 @@ def send_to_telegram(title, text, link, media_urls=None):
     try: requests.post(url, json=payload)
     except Exception as e: print(f"Ошибка текста: {e}")
 
-# --- ПАРСИНГ RSS ---
 def parse_rss(conn):
     for feed_url in RSS_FEEDS:
         try:
             feed = feedparser.parse(feed_url)
             for entry in feed.entries[:2]:
                 title = entry.title
-                t_hash = get_hash(title)
+                full_text = None
+                try:
+                    downloaded = trafilatura.fetch_url(entry.link)
+                    if downloaded: full_text = trafilatura.extract(downloaded)
+                except: pass
+                
+                text_to_hash = full_text if full_text else title
+                t_hash = get_hash(text_to_hash)
+
                 if not is_sent(conn, t_hash):
                     media_urls = []
                     if 'media_content' in entry:
                         for m in entry.media_content:
                             if m.get('url'): media_urls.append(m['url'])
-                    if 'enclosures' in entry:
-                        for e in entry.enclosures:
-                            if e.get('href'): media_urls.append(e['href'])
                     
-                    full_text = None
-                    try:
-                        downloaded = trafilatura.fetch_url(entry.link)
-                        if downloaded:
-                            full_text = trafilatura.extract(downloaded)
-                            if not media_urls:
-                                soup = BeautifulSoup(downloaded, 'html.parser')
-                                og_img = soup.find('meta', property='og:image')
-                                if og_img and og_img.get('content'): media_urls.append(og_img['content'])
-                    except: pass
-
-                    if full_text:
-                        send_to_telegram(title, full_text, entry.link, media_urls)
-                        mark_as_sent(conn, t_hash)
-                        time.sleep(4) # Пауза, чтобы Gemini обработал
+                    send_to_telegram(title, full_text, entry.link, media_urls)
+                    mark_as_sent(conn, t_hash)
+                    time.sleep(6) # Пауза для ИИ
         except Exception as e:
             print(f"Ошибка RSS: {e}")
 
-# --- ПАРСИНГ ТЕЛЕГРАМ ---
 def parse_telegram(conn):
     try:
         response = requests.get(TG_CHANNEL_URL, headers={'User-Agent': 'Mozilla/5.0'}, timeout=10)
@@ -191,11 +189,11 @@ def parse_telegram(conn):
             text = text_div.get_text(separator='\n', strip=True) if text_div else ""
             
             if not text or "Quote post" in text or len(text) < 20: continue
-
-            title = text[:60].replace('\n', ' ') + "..."
-            t_hash = get_hash(title)
+            
+            t_hash = get_hash(text)
             if is_sent(conn, t_hash): continue
 
+            title = text[:60].replace('\n', ' ') + "..."
             media_urls = []
             for photo in msg.find_all('a', class_='tgme_widget_message_photo_wrap'):
                 match = re.search(r'url\((.*?)\)', photo.get('style', ''))
@@ -203,13 +201,13 @@ def parse_telegram(conn):
 
             send_to_telegram(title, text, f"https://t.me/{data_post}", media_urls)
             mark_as_sent(conn, t_hash)
-            time.sleep(4)
+            time.sleep(6)
     except Exception as e:
         print(f"Ошибка ТГ: {e}")
 
 def bot_loop():
     conn = setup_db()
-    print("Бот запущен! Gemini на связи, делаю выжимки...")
+    print("Бот запущен! Llama 3.3 анализирует новости...")
     while True:
         parse_rss(conn)
         parse_telegram(conn)
