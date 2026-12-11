@@ -70,7 +70,7 @@ def format_ai_response(text):
     text = re.sub(r'\*(.*?)\*', r'<i>\1</i>', text)     
     return text.strip()
 
-# --- СИСТЕМА ВОДОПАДА ИИ ---
+# --- СИСТЕМА ВОДОПАДА ИИ (с актуальными моделями) ---
 def analyze_with_ai(text):
     if not text: return None
 
@@ -94,7 +94,7 @@ def analyze_with_ai(text):
 2. Не используй звездочки (Markdown), только теги <b>, <i>, <blockquote>.
 3. Оригинальный текст: {text[:1500]}"""
 
-    # 1. Пробуем GROQ (Актуальная модель: llama-3.1-8b-instant)
+    # 1. Пробуем GROQ (актуальная модель: llama-3.1-8b-instant)
     groq_keys = [k for k in [GROQ_API_KEY, GROQ_API_KEY_2] if k]
     for i, key in enumerate(groq_keys):
         try:
@@ -115,7 +115,7 @@ def analyze_with_ai(text):
         except Exception as e:
             print(f"⚠️ Исключение Groq #{i+1}: {e}", flush=True)
 
-    # 2. Пробуем OPENROUTER (Актуальная модель: llama-3.1-8b-instruct)
+    # 2. Пробуем OPENROUTER (актуальная модель: llama-3.3-70b-instruct:free)
     if OPENROUTER_API_KEY:
         try:
             url = "https://openrouter.ai/api/v1/chat/completions"
@@ -126,7 +126,7 @@ def analyze_with_ai(text):
                 "X-Title": "News Bot"
             }
             payload = {
-                "model": "meta-llama/llama-3.1-8b-instruct:free", # Исправлено по совету из логов
+                "model": "meta-llama/llama-3.3-70b-instruct:free",
                 "messages": [{"role": "user", "content": prompt}],
                 "temperature": 0.2,
                 "max_tokens": 400
@@ -140,11 +140,10 @@ def analyze_with_ai(text):
         except Exception as e:
             print(f"⚠️ Исключение OpenRouter: {e}", flush=True)
 
-    # 3. Пробуем GEMINI (Обновленный URL и модель: gemini-1.5-flash-latest)
+    # 3. Пробуем GEMINI (актуальная модель: gemini-2.0-flash)
     if GEMINI_API_KEY:
         try:
-            # Добавили -latest в название модели
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash-latest:generateContent?key={GEMINI_API_KEY}"
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={GEMINI_API_KEY}"
             headers = {"Content-Type": "application/json"}
             payload = {"contents": [{"parts": [{"text": prompt}]}]}
             response = requests.post(url, headers=headers, json=payload, timeout=20)
