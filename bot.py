@@ -17,7 +17,7 @@ TOKEN = os.environ.get("TOKEN", "").strip()
 CHAT_ID = os.environ.get("CHAT_ID", "").strip()
 MESSAGE_THREAD_ID = int(os.environ.get("MESSAGE_THREAD_ID", 36))
 
-# Ключи ИИ (принудительно убираем пробелы и кавычки по краям)
+# Ключи ИИ
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip().strip('"').strip("'")
 GROQ_API_KEY_2 = os.environ.get("GROQ_API_KEY_2", "").strip().strip('"').strip("'")
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip().strip('"').strip("'")
@@ -94,14 +94,14 @@ def analyze_with_ai(text):
 2. Не используй звездочки (Markdown), только теги <b>, <i>, <blockquote>.
 3. Оригинальный текст: {text[:1500]}"""
 
-    # 1. Пробуем GROQ (Модель Llama-3-8b - самая стабильная)
+    # 1. Пробуем GROQ (Актуальная модель: llama-3.1-8b-instant)
     groq_keys = [k for k in [GROQ_API_KEY, GROQ_API_KEY_2] if k]
     for i, key in enumerate(groq_keys):
         try:
             url = "https://api.groq.com/openai/v1/chat/completions"
             headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
             payload = {
-                "model": "llama3-8b-8192", 
+                "model": "llama-3.1-8b-instant", 
                 "messages": [{"role": "user", "content": prompt}],
                 "temperature": 0.2,
                 "max_tokens": 400
@@ -111,11 +111,11 @@ def analyze_with_ai(text):
                 print("✅ Успешный ответ от Groq!", flush=True)
                 return format_ai_response(response.json()['choices'][0]['message']['content'])
             else:
-                print(f"⚠️ Ошибка Groq #{i+1}: {response.status_code}. Ответ сервера: {response.text}", flush=True)
+                print(f"⚠️ Ошибка Groq #{i+1}: {response.status_code}. {response.text[:150]}", flush=True)
         except Exception as e:
             print(f"⚠️ Исключение Groq #{i+1}: {e}", flush=True)
 
-    # 2. Пробуем OPENROUTER (Модель Llama-3 8B)
+    # 2. Пробуем OPENROUTER (Актуальная модель: llama-3.1-8b-instruct)
     if OPENROUTER_API_KEY:
         try:
             url = "https://openrouter.ai/api/v1/chat/completions"
@@ -126,7 +126,7 @@ def analyze_with_ai(text):
                 "X-Title": "News Bot"
             }
             payload = {
-                "model": "meta-llama/llama-3-8b-instruct:free",
+                "model": "meta-llama/llama-3.1-8b-instruct:free", # Исправлено по совету из логов
                 "messages": [{"role": "user", "content": prompt}],
                 "temperature": 0.2,
                 "max_tokens": 400
@@ -136,14 +136,15 @@ def analyze_with_ai(text):
                 print("✅ Успешный ответ от OpenRouter!", flush=True)
                 return format_ai_response(response.json()['choices'][0]['message']['content'])
             else:
-                print(f"⚠️ Ошибка OpenRouter: {response.status_code}. Ответ сервера: {response.text}", flush=True)
+                print(f"⚠️ Ошибка OpenRouter: {response.status_code}. {response.text[:150]}", flush=True)
         except Exception as e:
             print(f"⚠️ Исключение OpenRouter: {e}", flush=True)
 
-    # 3. Пробуем GEMINI (Модель 1.5 Flash)
+    # 3. Пробуем GEMINI (Обновленный URL и модель: gemini-1.5-flash-latest)
     if GEMINI_API_KEY:
         try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={GEMINI_API_KEY}"
+            # Добавили -latest в название модели
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash-latest:generateContent?key={GEMINI_API_KEY}"
             headers = {"Content-Type": "application/json"}
             payload = {"contents": [{"parts": [{"text": prompt}]}]}
             response = requests.post(url, headers=headers, json=payload, timeout=20)
@@ -152,7 +153,7 @@ def analyze_with_ai(text):
                 result = response.json()
                 return format_ai_response(result['candidates'][0]['content']['parts'][0]['text'])
             else:
-                print(f"⚠️ Ошибка Gemini: {response.status_code}. Ответ сервера: {response.text}", flush=True)
+                print(f"⚠️ Ошибка Gemini: {response.status_code}. {response.text[:150]}", flush=True)
         except Exception as e:
             print(f"⚠️ Исключение Gemini: {e}", flush=True)
 
@@ -173,7 +174,6 @@ def clean_raw_text(text):
     text = re.sub(r'\n+', '\n', text).strip()
     return text
 
-# --- ПАРСИНГ СТРАНИЦЫ (Текст + Картинки) ---
 def get_article_data(url):
     full_text = None
     image_url = None
@@ -210,7 +210,6 @@ def get_article_data(url):
 def send_to_telegram(title, text, link, image_url=None):
     translated_title = translate_to_russian(title)
     
-    # ЕСЛИ ТЕКСТА НЕТ, БЕРЕМ ЗАГОЛОВОК (чтобы ИИ не выдавал ошибку)
     text_for_ai = text if text and len(text) > 50 else title
     cleaned_text = clean_raw_text(text_for_ai)
     
@@ -220,7 +219,7 @@ def send_to_telegram(title, text, link, image_url=None):
     if ai_analysis:
         caption = f"<b>{translated_title}</b>\n\n{ai_analysis}"
     else:
-        caption = f"<b>{translated_title}</b>\n\n<i>Не удалось сгенерировать выжимку (ИИ вернул ошибку).</i>"
+        caption = f"<b>{translated_title}</b>\n\n<i>Не удалось сгенерировать выжимку.</i>"
         
     if link: caption += f"\n\n<a href='{link}'>Источник</a>"
     
@@ -228,7 +227,6 @@ def send_to_telegram(title, text, link, image_url=None):
         if word in translated_title.lower():
             return
             
-    # --- ОТПРАВКА ---
     if image_url:
         payload = {"chat_id": CHAT_ID, "photo": image_url, "caption": caption[:1024], "parse_mode": "HTML", "message_thread_id": MESSAGE_THREAD_ID}
         url = f"https://api.telegram.org/bot{TOKEN}/sendPhoto"
