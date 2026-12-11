@@ -48,6 +48,7 @@ def setup_db():
     return conn
 
 def get_hash(text):
+    # Берем первые 200 символов, убираем лишние пробелы и делаем хэш
     clean_text = re.sub(r'\s+', ' ', text).strip()[:200]
     return hashlib.md5(clean_text.encode('utf-8')).hexdigest()
 
@@ -66,7 +67,6 @@ def analyze_with_ai(text):
     if not text or len(text) < 50:
         return None
 
-    # УЛЬТИМАТИВНЫЙ ПРОМПТ: Заставляем переводить даже упрямые модели
     prompt = f"""Ты профессиональный трейдер и переводчик. 
 Твоя задача — сделать краткую выжимку новости. 
 ОБЯЗАТЕЛЬНОЕ УСЛОВИЕ: Твой ответ должен быть ИСКЛЮЧИТЕЛЬНО НА РУССКОМ ЯЗЫКЕ. 
@@ -155,14 +155,11 @@ def analyze_with_ai(text):
     print("❌ Все нейросети и ключи исчерпали лимиты или вернули ошибку.")
     return None
 
-# Функция проверки: если ИИ вдруг ответил на английском, принудительно переводим
 def clean_ai_output(text):
     if not text: return text
-    # Считаем количество английских и русских букв
     en_chars = len(re.findall(r'[a-zA-Z]', text))
     ru_chars = len(re.findall(r'[а-яА-Я]', text))
     
-    # Если английских букв больше, значит ИИ проигнорировал промпт
     if en_chars > ru_chars and en_chars > 50:
         try:
             translated = GoogleTranslator(source='en', target='ru').translate(text)
@@ -194,7 +191,6 @@ def send_to_telegram(title, text, link, media_urls=None):
     if ai_analysis:
         caption = f"<b>{translated_title}</b>\n\n{ai_analysis}"
     else:
-        # Если текст короткий (только заголовок), не пишем ошибку, просто даем ссылку
         if not text or len(text) < 50:
             caption = f"<b>{translated_title}</b>"
         else:
@@ -241,16 +237,20 @@ def parse_rss(conn):
     for feed_url in RSS_FEEDS:
         try:
             feed = feedparser.parse(feed_url)
-            # Берем первые 3 новости, чтобы точно найти свежие
-            for entry in feed.entries[:3]:
+            # Берем 5 новостей, чтобы точно отловить свежие
+            for entry in feed.entries[:5]:
                 
-                # ФИЛЬТР ПО ВРЕМЕНИ: Пропускаем новости старше 12 часов
+                title = entry.title
+                
+                # ЧИСТИМ ССЫЛКУ ОТ МУСОРА (убираем всё после знака ?)
+                clean_link = entry.link.split('?')[0]
+
+                # ФИЛЬТР ПО ВРЕМЕНИ: Если дата есть и она старше 12 часов - пропускаем
                 if hasattr(entry, 'published_parsed') and entry.published_parsed:
                     news_time = calendar.timegm(entry.published_parsed)
-                    if time.time() - news_time > 43200: # 43200 секунд = 12 часов
-                        continue # Пропускаем старую новость
+                    if time.time() - news_time > 43200: # 12 часов
+                        continue 
 
-                title = entry.title
                 full_text = None
                 media_urls = []
 
@@ -265,7 +265,7 @@ def parse_rss(conn):
 
                 # Пытаемся скачать полный текст статьи
                 try:
-                    downloaded = trafilatura.fetch_url(entry.link)
+                    downloaded = trafilatura.fetch_url(clean_link)
                     if downloaded:
                         full_text = trafilatura.extract(downloaded)
                         if not media_urls:
@@ -275,18 +275,19 @@ def parse_rss(conn):
                                 media_urls.append(og_img['content'])
                 except: pass
 
-                # СПАСЕНИЕ ДЛЯ АМЕРИКАНСКИХ НОВОСТЕЙ: Если парсер не смог достать текст, берем из RSS
+                # Если текст не достали - берем из RSS
                 if not full_text:
                     if hasattr(entry, 'summary'):
                         full_text = BeautifulSoup(entry.summary, 'html.parser').get_text()
                     elif hasattr(entry, 'description'):
                         full_text = BeautifulSoup(entry.description, 'html.parser').get_text()
 
-                # ХЭШИРУЕМ ССЫЛКУ (это гарантирует, что одна и та же новость не отправится дважды)
-                t_hash = get_hash(entry.link)
+                # ХЭШИРУЕМ ЗАГОЛОВОК! Это самый надежный способ избежать дублей.
+                # Если заголовок одинаковый, бот поймет, что новость уже была.
+                t_hash = get_hash(title)
 
                 if not is_sent(conn, t_hash):
-                    send_to_telegram(title, full_text, entry.link, media_urls)
+                    send_to_telegram(title, full_text, clean_link, media_urls)
                     mark_as_sent(conn, t_hash)
                     time.sleep(10) 
         except Exception as e:
