@@ -70,7 +70,7 @@ def format_ai_response(text):
     text = re.sub(r'\*(.*?)\*', r'<i>\1</i>', text)     
     return text.strip()
 
-# --- СИСТЕМА ВОДОПАДА ИИ (с актуальными моделями) ---
+# --- СИСТЕМА ВОДОПАДА ИИ ---
 def analyze_with_ai(text):
     if not text: return None
 
@@ -94,65 +94,68 @@ def analyze_with_ai(text):
 2. Не используй звездочки (Markdown), только теги <b>, <i>, <blockquote>.
 3. Оригинальный текст: {text[:1500]}"""
 
-    # 1. Пробуем GROQ (актуальная модель: llama-3.1-8b-instant)
+    # 1. Пробуем GROQ (Перебираем самые живучие модели)
     groq_keys = [k for k in [GROQ_API_KEY, GROQ_API_KEY_2] if k]
+    groq_models = ["llama3-8b-8192", "mixtral-8x7b-32768", "llama-3.3-70b-versatile"]
+    
     for i, key in enumerate(groq_keys):
-        try:
-            url = "https://api.groq.com/openai/v1/chat/completions"
-            headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
-            payload = {
-                "model": "llama-3.1-8b-instant", 
-                "messages": [{"role": "user", "content": prompt}],
-                "temperature": 0.2,
-                "max_tokens": 400
-            }
-            response = requests.post(url, headers=headers, json=payload, timeout=15)
-            if response.status_code == 200:
-                print("✅ Успешный ответ от Groq!", flush=True)
-                return format_ai_response(response.json()['choices'][0]['message']['content'])
-            else:
-                print(f"⚠️ Ошибка Groq #{i+1}: {response.status_code}. {response.text[:150]}", flush=True)
-        except Exception as e:
-            print(f"⚠️ Исключение Groq #{i+1}: {e}", flush=True)
+        for model in groq_models:
+            try:
+                url = "https://api.groq.com/openai/v1/chat/completions"
+                headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+                payload = {
+                    "model": model, 
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": 0.2,
+                    "max_tokens": 400
+                }
+                response = requests.post(url, headers=headers, json=payload, timeout=10)
+                if response.status_code == 200:
+                    print(f"✅ Успех: Groq ({model})", flush=True)
+                    return format_ai_response(response.json()['choices'][0]['message']['content'])
+            except Exception:
+                pass
+        print(f"⚠️ Groq ключ #{i+1} не сработал.", flush=True)
 
-    # 2. Пробуем OPENROUTER (актуальная модель: llama-3.3-70b-instruct:free)
+    # 2. Пробуем OPENROUTER (Только гарантированно бесплатные модели)
     if OPENROUTER_API_KEY:
-        try:
-            url = "https://openrouter.ai/api/v1/chat/completions"
-            headers = {
-                "Authorization": f"Bearer {OPENROUTER_API_KEY}",
-                "Content-Type": "application/json",
-                "HTTP-Referer": "https://t.me/", 
-                "X-Title": "News Bot"
-            }
-            payload = {
-                "model": "meta-llama/llama-3.3-70b-instruct:free",
-                "messages": [{"role": "user", "content": prompt}],
-                "temperature": 0.2,
-                "max_tokens": 400
-            }
-            response = requests.post(url, headers=headers, json=payload, timeout=20)
-            if response.status_code == 200:
-                print("✅ Успешный ответ от OpenRouter!", flush=True)
-                return format_ai_response(response.json()['choices'][0]['message']['content'])
-            else:
-                print(f"⚠️ Ошибка OpenRouter: {response.status_code}. {response.text[:150]}", flush=True)
-        except Exception as e:
-            print(f"⚠️ Исключение OpenRouter: {e}", flush=True)
+        openrouter_models = ["google/gemma-2-9b-it:free", "qwen/qwen-2-7b-instruct:free", "meta-llama/llama-3-8b-instruct:free"]
+        for model in openrouter_models:
+            try:
+                url = "https://openrouter.ai/api/v1/chat/completions"
+                headers = {
+                    "Authorization": f"Bearer {OPENROUTER_API_KEY}",
+                    "Content-Type": "application/json",
+                    "HTTP-Referer": "https://t.me/", 
+                    "X-Title": "News Bot"
+                }
+                payload = {
+                    "model": model,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": 0.2,
+                    "max_tokens": 400
+                }
+                response = requests.post(url, headers=headers, json=payload, timeout=15)
+                if response.status_code == 200:
+                    print(f"✅ Успех: OpenRouter ({model})", flush=True)
+                    return format_ai_response(response.json()['choices'][0]['message']['content'])
+            except Exception:
+                pass
+        print("⚠️ OpenRouter не сработал.", flush=True)
 
-    # 3. Пробуем GEMINI (актуальная модель: gemini-2.0-flash)
+    # 3. Пробуем GEMINI (Используем точное название из их лога)
     if GEMINI_API_KEY:
         try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={GEMINI_API_KEY}"
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash-latest:generateContent?key={GEMINI_API_KEY}"
             headers = {"Content-Type": "application/json"}
             payload = {"contents": [{"parts": [{"text": prompt}]}]}
             response = requests.post(url, headers=headers, json=payload, timeout=20)
             if response.status_code == 200:
-                print("✅ Успешный ответ от Gemini!", flush=True)
+                print(f"✅ Успех: Gemini (1.5-flash-latest)", flush=True)
                 result = response.json()
                 return format_ai_response(result['candidates'][0]['content']['parts'][0]['text'])
             else:
-                print(f"⚠️ Ошибка Gemini: {response.status_code}. {response.text[:150]}", flush=True)
+                print(f"⚠️ Ошибка Gemini: {response.status_code}. {response.text[:100]}", flush=True)
         except Exception as e:
             print(f"⚠️ Исключение Gemini: {e}", flush=True)
 
@@ -202,7 +205,7 @@ def get_article_data(url):
                 full_text = "\n".join(text_blocks)
                 
     except Exception as e:
-        print(f"Ошибка парсинга сайта {url}: {e}", flush=True)
+        pass
         
     return full_text, image_url
 
