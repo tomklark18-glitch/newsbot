@@ -165,11 +165,25 @@ def clean_ai_output(text):
 
 def translate_to_russian(text):
     if not text: return ""
+    
+    # Если текст уже содержит русские буквы, не тратим лимиты на перевод
+    if any('\u0400' <= char <= '\u04FF' for char in text):
+        return text
+        
+    # 1. Пробуем Google (самый качественный)
     try:
         return GoogleTranslator(source='auto', target='ru').translate(text)
     except Exception as e:
-        print(f"Ошибка перевода заголовка: {e}")
-        return text
+        print(f"⚠️ Google Translate не смог перевести заголовок: {e}. Пробую MyMemory...")
+        
+    # 2. Если Google заблокирован, пробуем MyMemory
+    try:
+        return MyMemoryTranslator(source='en-US', target='ru-RU').translate(text)
+    except Exception as e:
+        print(f"⚠️ MyMemory тоже не смог: {e}. Оставляю оригинал.")
+        
+    # 3. Если вообще ничего не работает, оставляем как есть
+    return text
 
 def clean_raw_text(text):
     if not text: return ""
