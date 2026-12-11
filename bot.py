@@ -17,12 +17,11 @@ CHAT_ID = os.environ.get("CHAT_ID", "-1002451168148")
 MESSAGE_THREAD_ID = int(os.environ.get("MESSAGE_THREAD_ID", 36))
 
 # --- СБОР ВСЕХ КЛЮЧЕЙ (ПУЛ) ---
-# Функция для сбора ключей: ищет основной и ключи с окончанием _2, _3 и т.д.
 def get_keys(base_name):
     keys = []
     for suffix in ["", "_2", "_3", "_4"]:
         key = os.environ.get(f"{base_name}{suffix}", "")
-        if key and len(key.strip()) > 5: # Проверка, что ключ не пустой
+        if key and len(key.strip()) > 5: 
             keys.append(key.strip())
     return keys
 
@@ -31,18 +30,25 @@ OPENROUTER_KEYS = get_keys("OPENROUTER_API_KEY")
 GEMINI_KEYS = get_keys("GEMINI_API_KEY")
 MISTRAL_KEYS = get_keys("MISTRAL_API_KEY")
 
-# --- ИСТОЧНИКИ ---
+# --- ИСТОЧНИКИ RSS ---
 RSS_FEEDS = [
-    # Россия
     "http://kremlin.ru/events/all/feed",
     "http://government.ru/all/rss/",
     "http://www.cbr.ru/rss/RssPress",
     "http://itar-tass.com/rss/v2.xml",
-    # США (Макроэкономика)
     "https://www.federalreserve.gov/feeds/press_all.xml",
     "https://home.treasury.gov/rss/press.xml",
     "https://www.bls.gov/feed/bls_latest.rss",
     "https://moxie.foxnews.com/google-publisher/politics.xml"
+]
+
+# --- ИСТОЧНИКИ TELEGRAM (Ники каналов без @) ---
+TG_CHANNELS = [
+    "dimsmirnov175",
+    "bankrollo",
+    "PresidentDonaldTrumpRU",
+    "biznes_financi_ekonomika",
+    "markettwits"
 ]
 
 IGNORE_KEYWORDS = ["фигурное", "монет", "коньках", "спорт"]
@@ -69,11 +75,10 @@ def mark_as_sent(conn, text_hash):
     cursor.execute('INSERT INTO news (text_hash) VALUES (?)', (text_hash,))
     conn.commit()
 
-# --- НАДЕЖНЫЙ ПЕРЕВОДЧИК ЗАГОЛОВКОВ ---
+# --- НАДЕЖНЫЙ ПЕРЕВОДЧИК ---
 def translate_to_russian(text):
     if not text: return ""
     if any('\u0400' <= char <= '\u04FF' for char in text): return text
-    
     try:
         url = "https://translate.googleapis.com/translate_a/single"
         params = {"client": "gtx", "sl": "auto", "tl": "ru", "dt": "t", "q": text}
@@ -81,20 +86,23 @@ def translate_to_russian(text):
         if response.status_code == 200:
             result = response.json()
             return "".join([sentence[0] for sentence in result[0]]).strip()
-    except Exception as e:
-        print(f"⚠️ Ошибка перевода: {e}")
+    except: pass
     return text
 
-# --- СИСТЕМА ВОДОПАДА ИИ (МУЛЬТИ-КЛЮЧИ) ---
+# --- СИСТЕМА ВОДОПАДА ИИ ---
 def analyze_with_ai(title, text):
     if not text or len(text) < 50:
         return None
 
+    # ЖЕСТКИЙ ПРОМПТ С ФИЛЬТРОМ МУСОРА
     prompt = f"""Ты профессиональный трейдер и аналитик. Твоя задача — сделать краткую выжимку новости.
 ОБЯЗАТЕЛЬНОЕ УСЛОВИЕ: Твой ответ должен быть ИСКЛЮЧИТЕЛЬНО НА РУССКОМ ЯЗЫКЕ. 
 Если исходный текст на английском — ПРОЧИТАЙ, ПЕРЕВЕДИ про себя и напиши выжимку. НЕ пиши полный перевод текста.
 
-ОБЯЗАТЕЛЬНО соблюдай этот формат, не пропускай ни одного пункта:
+ВНИМАНИЕ! ФИЛЬТР МУСОРА:
+Если текст является рекламой, мемом, не содержит новостной/финансовой ценности, или является просто набором ссылок без контекста — напиши РОВНО ОДНО СЛОВО: SKIP. Ничего больше не пиши.
+
+ОБЯЗАТЕЛЬНО соблюдай этот формат (если это НЕ мусор):
 • <b>Главное:</b> [суть одним предложением]
 • <i>Детали:</i> [цифры, факты, имена]
 
@@ -103,11 +111,11 @@ def analyze_with_ai(title, text):
 
 ПРАВИЛА:
 1. Если это список имен или технических кодов — напиши "<i>Внесены технические изменения</i>" и НЕ перечисляй их.
-2. Никаких приветствий, вводных слов. Только суть.
+2. Никаких приветствий. Только суть.
 3. Заголовок новости: {title}
 4. Текст новости: {text[:1500]}"""
 
-    # 1. ПЕРЕБИРАЕМ ВСЕ КЛЮЧИ GROQ
+    # 1. GROQ
     groq_models = ["openai/gpt-oss-120b", "llama3-70b-8192", "mixtral-8x7b-32768"]
     for key in GROQ_KEYS:
         for model in groq_models:
@@ -117,12 +125,11 @@ def analyze_with_ai(title, text):
                 payload = {"model": model, "messages": [{"role": "user", "content": prompt}], "temperature": 0.1, "max_tokens": 800}
                 response = requests.post(url, headers=headers, json=payload, timeout=15)
                 if response.status_code == 200:
-                    print("✅ Ответила Groq")
                     return clean_ai_output(response.json()['choices'][0]['message']['content'].strip())
             except: pass
             time.sleep(1)
 
-    # 2. ПЕРЕБИРАЕМ ВСЕ КЛЮЧИ OPENROUTER
+    # 2. OPENROUTER
     or_models = ["meta-llama/llama-3.3-70b-instruct:free", "google/gemma-2-9b-it:free", "mistralai/mistral-7b-instruct:free"]
     for key in OPENROUTER_KEYS:
         for model in or_models:
@@ -132,12 +139,11 @@ def analyze_with_ai(title, text):
                 payload = {"model": model, "messages": [{"role": "user", "content": prompt}], "temperature": 0.1, "max_tokens": 800}
                 response = requests.post(url, headers=headers, json=payload, timeout=20)
                 if response.status_code == 200:
-                    print("✅ Ответил OpenRouter")
                     return clean_ai_output(response.json()['choices'][0]['message']['content'].strip())
             except: pass
             time.sleep(1)
 
-    # 3. ПЕРЕБИРАЕМ ВСЕ КЛЮЧИ GEMINI
+    # 3. GEMINI
     gemini_models = ["gemini-2.0-flash", "gemini-1.5-flash"]
     for key in GEMINI_KEYS:
         for model in gemini_models:
@@ -147,13 +153,12 @@ def analyze_with_ai(title, text):
                 payload = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"maxOutputTokens": 1000}}
                 response = requests.post(url, headers=headers, json=payload, timeout=20)
                 if response.status_code == 200:
-                    print("✅ Ответил Gemini")
                     return clean_ai_output(response.json()['candidates'][0]['content']['parts'][0]['text'].strip())
             except: pass
             time.sleep(1)
 
-    # 4. ПЕРЕБИРАЕМ ВСЕ КЛЮЧИ MISTRAL
-    mistral_models = ["open-mistral-7b", "open-mixtral-8x7b", "mistral-small-latest"]
+    # 4. MISTRAL
+    mistral_models = ["open-mistral-7b", "open-mixtral-8x7b"]
     for key in MISTRAL_KEYS:
         for model in mistral_models:
             try:
@@ -162,16 +167,15 @@ def analyze_with_ai(title, text):
                 payload = {"model": model, "messages": [{"role": "user", "content": prompt}], "temperature": 0.1, "max_tokens": 800}
                 response = requests.post(url, headers=headers, json=payload, timeout=20)
                 if response.status_code == 200:
-                    print("✅ Ответил Mistral")
                     return clean_ai_output(response.json()['choices'][0]['message']['content'].strip())
             except: pass
             time.sleep(1)
 
-    print("❌ Все ключи всех нейросетей исчерпали лимиты.")
     return None
 
 def clean_ai_output(text):
     if not text: return text
+    if "SKIP" in text.upper() and len(text) < 15: return "SKIP"
     en_chars = len(re.findall(r'[a-zA-Z]', text))
     ru_chars = len(re.findall(r'[а-яА-Я]', text))
     if en_chars > ru_chars and en_chars > 50:
@@ -184,21 +188,27 @@ def clean_raw_text(text):
     text = re.sub(r'\n+', '\n', text).strip()
     return text
 
-def send_to_telegram(title, text, link, media_urls=None):
+def send_to_telegram(title, text, link, media_urls=None, conn=None, t_hash=None):
     translated_title = translate_to_russian(title)
     cleaned_text = clean_raw_text(text)
     
     ai_analysis = analyze_with_ai(title, cleaned_text)
     
+    if ai_analysis == "SKIP":
+        print(f"🗑️ ИИ отфильтровал мусор: {title[:50]}...")
+        if conn and t_hash: mark_as_sent(conn, t_hash)
+        return
+
     if ai_analysis:
         caption = f"<b>{translated_title}</b>\n\n{ai_analysis}"
     else:
-        caption = f"<b>{translated_title}</b>\n\n<i>Не удалось сгенерировать выжимку (все ИИ на лимитах). Нажмите на источник для прочтения.</i>"
+        caption = f"<b>{translated_title}</b>\n\n<i>Не удалось сгенерировать выжимку. Нажмите на источник.</i>"
         
     if link: caption += f"\n\n<a href='{link}'>Источник</a>"
     
     for word in IGNORE_KEYWORDS:
         if word in translated_title.lower() or word in caption.lower():
+            if conn and t_hash: mark_as_sent(conn, t_hash)
             return
             
     # ОТПРАВКА
@@ -214,7 +224,6 @@ def send_to_telegram(title, text, link, media_urls=None):
                 payload = {"chat_id": CHAT_ID, "photo": media_url, "caption": caption[:1024], "parse_mode": "HTML", "message_thread_id": MESSAGE_THREAD_ID}
             try: requests.post(url, json=payload)
             except Exception as e: print(f"Ошибка медиа: {e}")
-            return
         else:
             url = f"https://api.telegram.org/bot{TOKEN}/sendMediaGroup"
             media = [{"type": "video" if m.endswith('.mp4') else "photo", "media": m} for m in media_urls]
@@ -225,26 +234,73 @@ def send_to_telegram(title, text, link, media_urls=None):
                 payload_msg = {"chat_id": CHAT_ID, "text": caption, "parse_mode": "HTML", "message_thread_id": MESSAGE_THREAD_ID, "disable_web_page_preview": True}
                 requests.post(url_msg, json=payload_msg)
             except Exception as e: print(f"Ошибка альбома: {e}")
-            return
-            
-    url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
-    payload = {"chat_id": CHAT_ID, "text": caption, "parse_mode": "HTML", "message_thread_id": MESSAGE_THREAD_ID, "disable_web_page_preview": True}
-    try: requests.post(url, json=payload)
-    except Exception as e: print(f"Ошибка текста: {e}")
+    else:
+        url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
+        payload = {"chat_id": CHAT_ID, "text": caption, "parse_mode": "HTML", "message_thread_id": MESSAGE_THREAD_ID, "disable_web_page_preview": True}
+        try: requests.post(url, json=payload)
+        except Exception as e: print(f"Ошибка текста: {e}")
+        
+    if conn and t_hash: mark_as_sent(conn, t_hash)
 
+# --- ПАРСИНГ TELEGRAM ---
+def parse_telegram_channels(conn):
+    headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'}
+    for channel in TG_CHANNELS:
+        print(f"📡 Проверяем TG-канал: {channel}...")
+        url = f"https://t.me/s/{channel}"
+        try:
+            response = requests.get(url, headers=headers, timeout=15)
+            if response.status_code != 200:
+                continue
+                
+            soup = BeautifulSoup(response.text, 'html.parser')
+            messages = soup.find_all('div', class_='tgme_widget_message_wrap')
+            
+            # Берем последние 5 постов
+            for msg in messages[-5:]:
+                # 1. Достаем текст
+                text_elem = msg.find('div', class_='tgme_widget_message_text')
+                if not text_elem: continue
+                text = text_elem.get_text(separator='\n', strip=True)
+                
+                # Если текст слишком короткий (просто ссылка или смайлик), пропускаем
+                if len(text) < 50: continue
+
+                # 2. Достаем картинку
+                media_urls = []
+                photo_elem = msg.find('a', class_='tgme_widget_message_photo_wrap')
+                if photo_elem and 'style' in photo_elem.attrs:
+                    match = re.search(r"url\('(.*?)'\)", photo_elem['style'])
+                    if match: media_urls.append(match.group(1))
+                
+                # 3. Формируем ссылку на пост
+                post_id = msg.get('data-post', '')
+                link = f"https://t.me/{post_id}" if post_id else url
+                
+                # 4. Делаем хэш текста (чтобы не дублировать)
+                t_hash = get_hash(text)
+                
+                if not is_sent(conn, t_hash):
+                    # В телеге нет заголовков, берем первые 60 символов
+                    title = text[:60].replace('\n', ' ') + "..."
+                    send_to_telegram(title, text, link, media_urls, conn, t_hash)
+                    time.sleep(10) # Пауза, чтобы ИИ успевал
+                    
+        except Exception as e:
+            print(f"Ошибка парсинга TG {channel}: {e}")
+
+# --- ПАРСИНГ RSS ---
 def parse_rss(conn):
     for feed_url in RSS_FEEDS:
         try:
             feed = feedparser.parse(feed_url)
             for entry in feed.entries[:5]:
-                
                 title = entry.title
                 clean_link = entry.link.split('?')[0]
 
                 if hasattr(entry, 'published_parsed') and entry.published_parsed:
                     news_time = calendar.timegm(entry.published_parsed)
-                    if time.time() - news_time > 43200: # 12 часов
-                        continue 
+                    if time.time() - news_time > 43200: continue 
 
                 full_text = None
                 media_urls = []
@@ -277,9 +333,8 @@ def parse_rss(conn):
                 t_hash = get_hash(title)
 
                 if not is_sent(conn, t_hash):
-                    send_to_telegram(title, full_text, clean_link, media_urls)
-                    mark_as_sent(conn, t_hash)
-                    time.sleep(15) 
+                    send_to_telegram(title, full_text, clean_link, media_urls, conn, t_hash)
+                    time.sleep(10)
         except Exception as e:
             print(f"Ошибка RSS {feed_url}: {e}")
 
@@ -288,7 +343,8 @@ def bot_loop():
     print("Бот запущен! Работаем на полную мощность...")
     while True:
         parse_rss(conn)
-        time.sleep(600)
+        parse_telegram_channels(conn)
+        time.sleep(600) # Проверка раз в 10 минут
 
 app = Flask(__name__)
 
