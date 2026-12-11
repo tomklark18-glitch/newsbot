@@ -48,7 +48,6 @@ def setup_db():
     return conn
 
 def get_hash(text):
-    # Берем первые 200 символов, убираем лишние пробелы и делаем хэш
     clean_text = re.sub(r'\s+', ' ', text).strip()[:200]
     return hashlib.md5(clean_text.encode('utf-8')).hexdigest()
 
@@ -67,17 +66,17 @@ def analyze_with_ai(text):
     if not text or len(text) < 50:
         return None
 
-    prompt = f"""Ты профессиональный трейдер и переводчик. 
-Твоя задача — сделать краткую выжимку новости. 
+    # ОБНОВЛЕННЫЙ ПРОМПТ: Требуем конкретику по активам и запрещаем выводить полный перевод
+    prompt = f"""Ты профессиональный трейдер и аналитик. Твоя задача — сделать краткую выжимку новости.
 ОБЯЗАТЕЛЬНОЕ УСЛОВИЕ: Твой ответ должен быть ИСКЛЮЧИТЕЛЬНО НА РУССКОМ ЯЗЫКЕ. 
-Если исходный текст на английском — сначала переведи его, а затем сделай выжимку.
+Если исходный текст на английском — ПРОЧИТАЙ, ПЕРЕВЕДИ про себя и напиши выжимку. НЕ пиши полный перевод текста.
 
 ОБЯЗАТЕЛЬНО соблюдай этот формат, не пропускай ни одного пункта:
 • Главное: [суть одним предложением]
 • Детали: [цифры, факты, имена]
 
 📊 Тональность: [🚀 Позитив / 📉 Негатив / ⚖️ Нейтрально]
-🐹 Хомяки: [1 короткое предложение, как отреагирует толпа]
+🐹 Хомяки (Розница): [Конкретика! Что делают розничные инвесторы: покупают или продают? На что реагируют? Какой конкретно актив/сектор затрагивается (например: акции техсектора, золото, нефть, криптовалюта, облигации)?]
 
 ПРАВИЛА:
 1. Если это список имен или технических кодов — напиши "• Внесены технические изменения" и НЕ перечисляй их.
@@ -100,39 +99,48 @@ def analyze_with_ai(text):
                 "model": "openai/gpt-oss-120b", 
                 "messages": [{"role": "user", "content": prompt}],
                 "temperature": 0.1,
-                "max_tokens": 600
+                "max_tokens": 800  # Увеличили лимит
             }
             response = requests.post(url, headers=headers, json=payload, timeout=15)
             if response.status_code == 200:
                 return clean_ai_output(response.json()['choices'][0]['message']['content'].strip())
             else:
-                print(f"⚠️ Groq ключ #{i+1} недоступен (Статус: {response.status_code}). Пробую следующий...")
+                print(f"⚠️ Groq #{i+1} (Ошибка {response.status_code}). Ждем 2 сек...")
+                time.sleep(2)
         except Exception as e:
-            print(f"⚠️ Ошибка Groq ключ #{i+1}: {e}. Пробую следующий...")
+            print(f"⚠️ Ошибка Groq #{i+1}: {e}")
+            time.sleep(2)
 
-    # 2. OPENROUTER
+    # 2. OPENROUTER (Пробуем две разные модели для надежности)
     if OPENROUTER_API_KEY and OPENROUTER_API_KEY.startswith("sk-or-v1-"):
-        try:
-            url = "https://openrouter.ai/api/v1/chat/completions"
-            headers = {
-                "Authorization": f"Bearer {OPENROUTER_API_KEY.strip()}",
-                "Content-Type": "application/json",
-                "HTTP-Referer": "https://t.me/", 
-                "X-Title": "News Bot"
-            }
-            payload = {
-                "model": "meta-llama/llama-3.3-70b-instruct:free", 
-                "messages": [{"role": "user", "content": prompt}],
-                "temperature": 0.1,
-                "max_tokens": 600
-            }
-            response = requests.post(url, headers=headers, json=payload, timeout=20)
-            if response.status_code == 200:
-                return clean_ai_output(response.json()['choices'][0]['message']['content'].strip())
-            else:
-                print(f"⚠️ OpenRouter недоступен (Статус: {response.status_code}). Переключаюсь на Gemini...")
-        except Exception as e:
-            print(f"⚠️ Ошибка OpenRouter: {e}. Переключаюсь на Gemini...")
+        openrouter_models = [
+            "meta-llama/llama-3.3-70b-instruct:free",
+            "google/gemma-2-9b-it:free" # Запасная бесплатная модель
+        ]
+        for model_name in openrouter_models:
+            try:
+                url = "https://openrouter.ai/api/v1/chat/completions"
+                headers = {
+                    "Authorization": f"Bearer {OPENROUTER_API_KEY.strip()}",
+                    "Content-Type": "application/json",
+                    "HTTP-Referer": "https://t.me/", 
+                    "X-Title": "News Bot"
+                }
+                payload = {
+                    "model": model_name, 
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": 0.1,
+                    "max_tokens": 800 # Увеличили лимит
+                }
+                response = requests.post(url, headers=headers, json=payload, timeout=20)
+                if response.status_code == 200:
+                    return clean_ai_output(response.json()['choices'][0]['message']['content'].strip())
+                else:
+                    print(f"⚠️ OpenRouter ({model_name}) Ошибка {response.status_code}. Ждем 2 сек...")
+                    time.sleep(2)
+            except Exception as e:
+                print(f"⚠️ Ошибка OpenRouter ({model_name}): {e}")
+                time.sleep(2)
 
     # 3. GEMINI
     if GEMINI_API_KEY:
@@ -141,14 +149,14 @@ def analyze_with_ai(text):
             headers = {"Content-Type": "application/json"}
             payload = {
                 "contents": [{"parts": [{"text": prompt}]}],
-                "generationConfig": {"maxOutputTokens": 600}
+                "generationConfig": {"maxOutputTokens": 1000} # Для Gemini поставили еще больше
             }
             response = requests.post(url, headers=headers, json=payload, timeout=20)
             if response.status_code == 200:
                 result = response.json()
                 return clean_ai_output(result['candidates'][0]['content']['parts'][0]['text'].strip())
             else:
-                print(f"⚠️ Gemini недоступен (Статус: {response.status_code})")
+                print(f"⚠️ Gemini Ошибка {response.status_code}")
         except Exception as e:
             print(f"⚠️ Ошибка Gemini: {e}")
 
@@ -237,15 +245,11 @@ def parse_rss(conn):
     for feed_url in RSS_FEEDS:
         try:
             feed = feedparser.parse(feed_url)
-            # Берем 5 новостей, чтобы точно отловить свежие
             for entry in feed.entries[:5]:
                 
                 title = entry.title
-                
-                # ЧИСТИМ ССЫЛКУ ОТ МУСОРА (убираем всё после знака ?)
                 clean_link = entry.link.split('?')[0]
 
-                # ФИЛЬТР ПО ВРЕМЕНИ: Если дата есть и она старше 12 часов - пропускаем
                 if hasattr(entry, 'published_parsed') and entry.published_parsed:
                     news_time = calendar.timegm(entry.published_parsed)
                     if time.time() - news_time > 43200: # 12 часов
@@ -254,7 +258,6 @@ def parse_rss(conn):
                 full_text = None
                 media_urls = []
 
-                # Ищем картинки в RSS
                 if 'media_content' in entry:
                     for m in entry.media_content:
                         if m.get('url'): media_urls.append(m['url'])
@@ -263,7 +266,6 @@ def parse_rss(conn):
                         if e.get('href') and (e.get('type', '').startswith('image') or e.get('type', '').startswith('video')):
                             media_urls.append(e['href'])
 
-                # Пытаемся скачать полный текст статьи
                 try:
                     downloaded = trafilatura.fetch_url(clean_link)
                     if downloaded:
@@ -275,21 +277,18 @@ def parse_rss(conn):
                                 media_urls.append(og_img['content'])
                 except: pass
 
-                # Если текст не достали - берем из RSS
                 if not full_text:
                     if hasattr(entry, 'summary'):
                         full_text = BeautifulSoup(entry.summary, 'html.parser').get_text()
                     elif hasattr(entry, 'description'):
                         full_text = BeautifulSoup(entry.description, 'html.parser').get_text()
 
-                # ХЭШИРУЕМ ЗАГОЛОВОК! Это самый надежный способ избежать дублей.
-                # Если заголовок одинаковый, бот поймет, что новость уже была.
                 t_hash = get_hash(title)
 
                 if not is_sent(conn, t_hash):
                     send_to_telegram(title, full_text, clean_link, media_urls)
                     mark_as_sent(conn, t_hash)
-                    time.sleep(10) 
+                    time.sleep(15) # Увеличили паузу между отправками, чтобы ИИ не захлебнулся
         except Exception as e:
             print(f"Ошибка RSS {feed_url}: {e}")
 
