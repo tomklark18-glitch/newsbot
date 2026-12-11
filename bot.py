@@ -7,7 +7,7 @@ import threading
 import re
 import hashlib
 import calendar
-from deep_translator import GoogleTranslator, MyMemoryTranslator
+from deep_translator import GoogleTranslator
 from flask import Flask
 from bs4 import BeautifulSoup
 import trafilatura
@@ -17,21 +17,22 @@ TOKEN = os.environ.get("TOKEN", "ТВОЙ_ТОКЕН_СЮДА")
 CHAT_ID = os.environ.get("CHAT_ID", "-1002451168148")
 MESSAGE_THREAD_ID = int(os.environ.get("MESSAGE_THREAD_ID", 36))
 
-# Ключи ИИ (должны быть добавлены в Environment на Render)
-GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
-GROQ_API_KEY_2 = os.environ.get("GROQ_API_KEY_2", "")
-OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "")
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
-MISTRAL_API_KEY = os.environ.get("MISTRAL_API_KEY", "")
+# --- СПИСКИ КЛЮЧЕЙ (через запятую) ---
+def get_keys(env_var):
+    keys_str = os.environ.get(env_var, "")
+    return [k.strip() for k in keys_str.split(",") if k.strip()]
+
+GROQ_KEYS = get_keys("GROQ_API_KEYS")
+OPENROUTER_KEYS = get_keys("OPENROUTER_API_KEYS")
+GEMINI_KEYS = get_keys("GEMINI_API_KEYS")
+MISTRAL_KEYS = get_keys("MISTRAL_API_KEYS")
 
 # --- ИСТОЧНИКИ ---
 RSS_FEEDS = [
-    # Россия
     "http://kremlin.ru/events/all/feed",
     "http://government.ru/all/rss/",
     "http://www.cbr.ru/rss/RssPress",
     "http://itar-tass.com/rss/v2.xml",
-    # США (Макроэкономика)
     "https://www.federalreserve.gov/feeds/press_all.xml",
     "https://home.treasury.gov/rss/press.xml",
     "https://www.bls.gov/feed/bls_latest.rss",
@@ -63,15 +64,17 @@ def mark_as_sent(conn, text_hash):
     conn.commit()
 
 # --- СИСТЕМА ВОДОПАДА ИИ (Fallback) ---
-def analyze_with_ai(text):
+def analyze_with_ai(title, text):
     if not text or len(text) < 50:
-        return None
+        text = title # Если текста нет, анализируем хотя бы заголовок
 
-    prompt = f"""Ты профессиональный трейдер и аналитик. Твоя задача — сделать краткую выжимку новости.
-ОБЯЗАТЕЛЬНОЕ УСЛОВИЕ: Твой ответ должен быть ИСКЛЮЧИТЕЛЬНО НА РУССКОМ ЯЗЫКЕ. 
-Если исходный текст на английском — ПРОЧИТАЙ, ПЕРЕВЕДИ про себя и напиши выжимку. НЕ пиши полный перевод текста.
+    # Промпт: теперь ИИ переводит заголовок и сразу делает выжимку
+    prompt = f"""Ты профессиональный трейдер и аналитик. Сделай краткую выжимку новости.
+ОБЯЗАТЕЛЬНОЕ УСЛОВИЕ: Твой ответ должен быть ИСКЛЮЧИТЕЛЬНО НА РУССКОМ ЯЗЫКЕ.
 
-ОБЯЗАТЕЛЬНО соблюдай этот формат, не пропускай ни одного пункта:
+ОБЯЗАТЕЛЬНО соблюдай этот формат (выведи заголовок и текст СТРОГО так):
+<b>[Переведи заголовок на русский язык]</b>
+
 • <b>Главное:</b> [суть одним предложением]
 • <i>Детали:</i> [цифры, факты, имена]
 
@@ -79,111 +82,80 @@ def analyze_with_ai(text):
 🐹 Хомяки (Розница): [Конкретика! Что делают розничные инвесторы: покупают или продают? На что реагируют? Какой конкретно актив/сектор затрагивается?]
 
 ПРАВИЛА:
-1. Если это список имен или технических кодов — напиши "<i>Внесены технические изменения</i>" и НЕ перечисляй их.
-2. Никаких приветствий, вводных слов. Только суть.
-3. Текст новости: {text[:1500]}"""
+1. Никаких приветствий. Только суть.
+2. ЗАГОЛОВОК НОВОСТИ: {title}
+3. ТЕКСТ НОВОСТИ: {text[:1500]}"""
 
-    # 1. GROQ
-    groq_keys = []
-    if GROQ_API_KEY and GROQ_API_KEY.startswith("gsk_"): groq_keys.append(GROQ_API_KEY.strip())
-    if GROQ_API_KEY_2 and GROQ_API_KEY_2.startswith("gsk_"): groq_keys.append(GROQ_API_KEY_2.strip())
-
-    for i, key in enumerate(groq_keys):
+    # 1. GROQ (перебираем все ключи)
+    for i, key in enumerate(GROQ_KEYS):
         try:
             url = "https://api.groq.com/openai/v1/chat/completions"
             headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
             payload = {"model": "openai/gpt-oss-120b", "messages": [{"role": "user", "content": prompt}], "temperature": 0.1, "max_tokens": 800}
             response = requests.post(url, headers=headers, json=payload, timeout=15)
             if response.status_code == 200:
-                return clean_ai_output(response.json()['choices'][0]['message']['content'].strip())
+                return response.json()['choices'][0]['message']['content'].strip()
             else:
-                print(f"⚠️ Groq #{i+1} (Ошибка {response.status_code}). Ждем...")
-                time.sleep(2)
+                print(f"⚠️ Groq ключ #{i+1} (Ошибка {response.status_code}). Ждем...")
+                time.sleep(1)
         except Exception as e:
             print(f"⚠️ Ошибка Groq #{i+1}: {e}")
 
-    # 2. OPENROUTER
-    if OPENROUTER_API_KEY and OPENROUTER_API_KEY.startswith("sk-or-v1-"):
-        openrouter_models = ["meta-llama/llama-3.3-70b-instruct:free", "google/gemma-2-9b-it:free"]
-        for model_name in openrouter_models:
+    # 2. OPENROUTER (перебираем ключи и модели)
+    for i, key in enumerate(OPENROUTER_KEYS):
+        for model_name in ["meta-llama/llama-3.3-70b-instruct:free", "google/gemma-2-9b-it:free"]:
             try:
                 url = "https://openrouter.ai/api/v1/chat/completions"
-                headers = {"Authorization": f"Bearer {OPENROUTER_API_KEY.strip()}", "Content-Type": "application/json", "HTTP-Referer": "https://t.me/", "X-Title": "News Bot"}
+                headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json", "HTTP-Referer": "https://t.me/", "X-Title": "News Bot"}
                 payload = {"model": model_name, "messages": [{"role": "user", "content": prompt}], "temperature": 0.1, "max_tokens": 800}
                 response = requests.post(url, headers=headers, json=payload, timeout=20)
                 if response.status_code == 200:
-                    return clean_ai_output(response.json()['choices'][0]['message']['content'].strip())
+                    return response.json()['choices'][0]['message']['content'].strip()
                 else:
-                    print(f"⚠️ OpenRouter ({model_name}) Ошибка {response.status_code}.")
-                    time.sleep(2)
+                    print(f"⚠️ OpenRouter ключ #{i+1} ({model_name}) Ошибка {response.status_code}.")
+                    time.sleep(1)
             except Exception as e:
                 print(f"⚠️ Ошибка OpenRouter: {e}")
 
-    # 3. GEMINI
-    if GEMINI_API_KEY:
+    # 3. GEMINI (перебираем ключи)
+    for i, key in enumerate(GEMINI_KEYS):
         try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={GEMINI_API_KEY.strip()}"
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={key}"
             headers = {"Content-Type": "application/json"}
             payload = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"maxOutputTokens": 1000}}
             response = requests.post(url, headers=headers, json=payload, timeout=20)
             if response.status_code == 200:
-                return clean_ai_output(response.json()['candidates'][0]['content']['parts'][0]['text'].strip())
+                return response.json()['candidates'][0]['content']['parts'][0]['text'].strip()
             else:
-                print(f"⚠️ Gemini Ошибка {response.status_code}")
+                print(f"⚠️ Gemini ключ #{i+1} Ошибка {response.status_code}")
         except Exception as e:
             print(f"⚠️ Ошибка Gemini: {e}")
 
-    # 4. MISTRAL AI
-    if MISTRAL_API_KEY:
+    # 4. MISTRAL AI (перебираем ключи)
+    for i, key in enumerate(MISTRAL_KEYS):
         try:
             url = "https://api.mistral.ai/v1/chat/completions"
-            headers = {"Authorization": f"Bearer {MISTRAL_API_KEY.strip()}", "Content-Type": "application/json"}
+            headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
             payload = {"model": "open-mistral-7b", "messages": [{"role": "user", "content": prompt}], "temperature": 0.1, "max_tokens": 800}
             response = requests.post(url, headers=headers, json=payload, timeout=20)
             if response.status_code == 200:
-                return clean_ai_output(response.json()['choices'][0]['message']['content'].strip())
+                return response.json()['choices'][0]['message']['content'].strip()
             else:
-                print(f"⚠️ Mistral Ошибка {response.status_code}")
+                print(f"⚠️ Mistral ключ #{i+1} Ошибка {response.status_code}")
         except Exception as e:
             print(f"⚠️ Ошибка Mistral: {e}")
 
     print("❌ Все нейросети исчерпали лимиты.")
     return None
 
-def clean_ai_output(text):
-    if not text: return text
-    en_chars = len(re.findall(r'[a-zA-Z]', text))
-    ru_chars = len(re.findall(r'[а-яА-Я]', text))
-    
-    if en_chars > ru_chars and en_chars > 50:
-        try:
-            translated = GoogleTranslator(source='en', target='ru').translate(text)
-            return translated
-        except:
-            return text
-    return text
-
 def translate_to_russian(text):
+    # Оставляем как резервный вариант, если ВСЕ ИИ упадут
     if not text: return ""
-    
-    # Если текст уже содержит русские буквы, не тратим лимиты на перевод
-    if any('\u0400' <= char <= '\u04FF' for char in text):
-        return text
-        
-    # 1. Пробуем Google (самый качественный)
+    if any('\u0400' <= char <= '\u04FF' for char in text): return text
     try:
         return GoogleTranslator(source='auto', target='ru').translate(text)
-    except Exception as e:
-        print(f"⚠️ Google Translate не смог перевести заголовок: {e}. Пробую MyMemory...")
-        
-    # 2. Если Google заблокирован, пробуем MyMemory
-    try:
-        return MyMemoryTranslator(source='en-US', target='ru-RU').translate(text)
-    except Exception as e:
-        print(f"⚠️ MyMemory тоже не смог: {e}. Оставляю оригинал.")
-        
-    # 3. Если вообще ничего не работает, оставляем как есть
-    return text
+    except Exception:
+        return text
 
 def clean_raw_text(text):
     if not text: return ""
@@ -192,23 +164,23 @@ def clean_raw_text(text):
     return text
 
 def send_to_telegram(title, text, link, media_urls=None):
-    translated_title = translate_to_russian(title)
     cleaned_text = clean_raw_text(text)
     
-    ai_analysis = analyze_with_ai(cleaned_text)
+    # Вызываем ИИ, передавая ему и заголовок, и текст
+    ai_analysis = analyze_with_ai(title, cleaned_text)
     
     if ai_analysis:
-        caption = f"<b>{translated_title}</b>\n\n{ai_analysis}"
+        # ИИ уже вернул готовый пост с переведенным заголовком
+        caption = ai_analysis
     else:
-        if not text or len(text) < 50:
-            caption = f"<b>{translated_title}</b>"
-        else:
-            caption = f"<b>{translated_title}</b>\n\n<i>Не удалось сгенерировать выжимку. Нажмите на источник для прочтения.</i>"
+        # Если все ИИ упали, переводим заголовок старым способом
+        translated_title = translate_to_russian(title)
+        caption = f"<b>{translated_title}</b>\n\n<i>Не удалось сгенерировать выжимку. Нажмите на источник для прочтения.</i>"
         
     if link: caption += f"\n\n<a href='{link}'>Источник</a>"
     
     for word in IGNORE_KEYWORDS:
-        if word in translated_title.lower() or word in caption.lower():
+        if word in caption.lower():
             return
             
     # ОТПРАВКА
@@ -289,7 +261,7 @@ def parse_rss(conn):
                 if not is_sent(conn, t_hash):
                     send_to_telegram(title, full_text, clean_link, media_urls)
                     mark_as_sent(conn, t_hash)
-                    time.sleep(15) # Пауза 15 сек между постами
+                    time.sleep(15)
         except Exception as e:
             print(f"Ошибка RSS {feed_url}: {e}")
 
@@ -298,7 +270,7 @@ def bot_loop():
     print("Бот запущен! Переводим и анализируем...")
     while True:
         parse_rss(conn)
-        time.sleep(600) # Проверка раз в 10 минут (экономим лимиты!)
+        time.sleep(600) # 10 минут
 
 app = Flask(__name__)
 
