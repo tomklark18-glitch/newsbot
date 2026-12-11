@@ -17,11 +17,12 @@ TOKEN = os.environ.get("TOKEN", "ТВОЙ_ТОКЕН_СЮДА")
 CHAT_ID = os.environ.get("CHAT_ID", "-1002451168148")
 MESSAGE_THREAD_ID = int(os.environ.get("MESSAGE_THREAD_ID", 36))
 
-# Ключи ИИ
+# Ключи ИИ (должны быть добавлены в Environment на Render)
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
 GROQ_API_KEY_2 = os.environ.get("GROQ_API_KEY_2", "")
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
+MISTRAL_API_KEY = os.environ.get("MISTRAL_API_KEY", "")
 
 # --- ИСТОЧНИКИ ---
 RSS_FEEDS = [
@@ -132,8 +133,7 @@ def analyze_with_ai(text):
         except Exception as e:
             print(f"⚠️ Ошибка Gemini: {e}")
 
-    # 4. MISTRAL AI (Новая нейронка)
-    MISTRAL_API_KEY = os.environ.get("MISTRAL_API_KEY", "")
+    # 4. MISTRAL AI
     if MISTRAL_API_KEY:
         try:
             url = "https://api.mistral.ai/v1/chat/completions"
@@ -149,7 +149,7 @@ def analyze_with_ai(text):
 
     print("❌ Все нейросети исчерпали лимиты.")
     return None
-    
+
 def clean_ai_output(text):
     if not text: return text
     en_chars = len(re.findall(r'[a-zA-Z]', text))
@@ -166,12 +166,11 @@ def clean_ai_output(text):
 def translate_to_russian(text):
     if not text: return ""
     try:
-        # Принудительно шлем в гугл-переводчик. Он сам определит язык.
         return GoogleTranslator(source='auto', target='ru').translate(text)
     except Exception as e:
         print(f"Ошибка перевода заголовка: {e}")
         return text
-        
+
 def clean_raw_text(text):
     if not text: return ""
     text = re.sub(r'\[\.*\?\]', '', text)
@@ -190,7 +189,7 @@ def send_to_telegram(title, text, link, media_urls=None):
         if not text or len(text) < 50:
             caption = f"<b>{translated_title}</b>"
         else:
-            caption = f"<b>{translated_title}</b>\n\n<i>Не удалось сгенерировать выжимку (все ИИ на лимитах). Нажмите на источник для прочтения.</i>"
+            caption = f"<b>{translated_title}</b>\n\n<i>Не удалось сгенерировать выжимку. Нажмите на источник для прочтения.</i>"
         
     if link: caption += f"\n\n<a href='{link}'>Источник</a>"
     
@@ -276,14 +275,19 @@ def parse_rss(conn):
                 if not is_sent(conn, t_hash):
                     send_to_telegram(title, full_text, clean_link, media_urls)
                     mark_as_sent(conn, t_hash)
-                    time.sleep(30) # Пауза 30 секунд между постами
+                    time.sleep(15) # Пауза 15 сек между постами
+        except Exception as e:
+            print(f"Ошибка RSS {feed_url}: {e}")
 
 def bot_loop():
     conn = setup_db()
     print("Бот запущен! Переводим и анализируем...")
     while True:
         parse_rss(conn)
-        time.sleep(600) # Проверка раз в 10 минут, чтобы не спамить и не жечь лимиты
+        time.sleep(600) # Проверка раз в 10 минут (экономим лимиты!)
+
+app = Flask(__name__)
+
 @app.route('/')
 def home(): return "Bot is alive!"
 
