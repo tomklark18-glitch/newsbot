@@ -65,7 +65,6 @@ def analyze_with_ai(text):
     if not text or len(text) < 50:
         return None
 
-    # Твой оригинальный промпт
     prompt = f"""Ты профессиональный трейдер. Проанализируй текст ниже. 
 Если текст на английском языке, ПЕРЕВЕДИ его и сделай выжимку. 
 Пиши итоговый ответ СТРОГО НА РУССКОМ ЯЗЫКЕ.
@@ -95,7 +94,7 @@ def analyze_with_ai(text):
             url = "https://api.groq.com/openai/v1/chat/completions"
             headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
             payload = {
-                "model": "llama-3.3-70b-versatile",
+                "model": "openai/gpt-oss-120b", # ← АКТУАЛЬНАЯ МОДЕЛЬ GROQ
                 "messages": [{"role": "user", "content": prompt}],
                 "temperature": 0.1,
                 "max_tokens": 300
@@ -119,7 +118,7 @@ def analyze_with_ai(text):
                 "X-Title": "News Bot"
             }
             payload = {
-                "model": "meta-llama/llama-3.1-8b-instruct:free",
+                "model": "meta-llama/llama-3.3-70b-instruct:free", # ← АКТУАЛЬНАЯ МОДЕЛЬ OPENROUTER
                 "messages": [{"role": "user", "content": prompt}],
                 "temperature": 0.1,
                 "max_tokens": 300
@@ -135,7 +134,7 @@ def analyze_with_ai(text):
     # 3. Пробуем GEMINI
     if GEMINI_API_KEY:
         try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={GEMINI_API_KEY.strip()}"
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={GEMINI_API_KEY.strip()}" # ← АКТУАЛЬНАЯ МОДЕЛЬ GEMINI
             headers = {"Content-Type": "application/json"}
             payload = {"contents": [{"parts": [{"text": prompt}]}]}
             response = requests.post(url, headers=headers, json=payload, timeout=20)
@@ -150,7 +149,6 @@ def analyze_with_ai(text):
     # Если все ИИ упали
     print("❌ Все нейросети и ключи исчерпали лимиты или вернули ошибку.")
     return None
-
 
 def translate_to_russian(text):
     # Оставляем только для перевода ЗАГОЛОВКОВ
