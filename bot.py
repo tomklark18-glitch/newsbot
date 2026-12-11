@@ -66,8 +66,7 @@ def analyze_with_ai(text):
     if not text or len(text) < 50:
         return None
 
-    # ОБНОВЛЕННЫЙ ПРОМПТ: Требуем конкретику по активам и запрещаем выводить полный перевод
-        prompt = f"""Ты профессиональный трейдер и аналитик. Твоя задача — сделать краткую выжимку новости.
+    prompt = f"""Ты профессиональный трейдер и аналитик. Твоя задача — сделать краткую выжимку новости.
 ОБЯЗАТЕЛЬНОЕ УСЛОВИЕ: Твой ответ должен быть ИСКЛЮЧИТЕЛЬНО НА РУССКОМ ЯЗЫКЕ. 
 Если исходный текст на английском — ПРОЧИТАЙ, ПЕРЕВЕДИ про себя и напиши выжимку. НЕ пиши полный перевод текста.
 
@@ -82,87 +81,75 @@ def analyze_with_ai(text):
 1. Если это список имен или технических кодов — напиши "<i>Внесены технические изменения</i>" и НЕ перечисляй их.
 2. Никаких приветствий, вводных слов. Только суть.
 3. Текст новости: {text[:1500]}"""
-        
-    # Собираем ключи Groq
-    groq_keys = []
-    if GROQ_API_KEY and GROQ_API_KEY.startswith("gsk_"):
-        groq_keys.append(GROQ_API_KEY.strip())
-    if GROQ_API_KEY_2 and GROQ_API_KEY_2.startswith("gsk_"):
-        groq_keys.append(GROQ_API_KEY_2.strip())
 
     # 1. GROQ
+    groq_keys = []
+    if GROQ_API_KEY and GROQ_API_KEY.startswith("gsk_"): groq_keys.append(GROQ_API_KEY.strip())
+    if GROQ_API_KEY_2 and GROQ_API_KEY_2.startswith("gsk_"): groq_keys.append(GROQ_API_KEY_2.strip())
+
     for i, key in enumerate(groq_keys):
         try:
             url = "https://api.groq.com/openai/v1/chat/completions"
             headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
-            payload = {
-                "model": "openai/gpt-oss-120b", 
-                "messages": [{"role": "user", "content": prompt}],
-                "temperature": 0.1,
-                "max_tokens": 800  # Увеличили лимит
-            }
+            payload = {"model": "openai/gpt-oss-120b", "messages": [{"role": "user", "content": prompt}], "temperature": 0.1, "max_tokens": 800}
             response = requests.post(url, headers=headers, json=payload, timeout=15)
             if response.status_code == 200:
                 return clean_ai_output(response.json()['choices'][0]['message']['content'].strip())
             else:
-                print(f"⚠️ Groq #{i+1} (Ошибка {response.status_code}). Ждем 2 сек...")
+                print(f"⚠️ Groq #{i+1} (Ошибка {response.status_code}). Ждем...")
                 time.sleep(2)
         except Exception as e:
             print(f"⚠️ Ошибка Groq #{i+1}: {e}")
-            time.sleep(2)
 
-    # 2. OPENROUTER (Пробуем две разные модели для надежности)
+    # 2. OPENROUTER
     if OPENROUTER_API_KEY and OPENROUTER_API_KEY.startswith("sk-or-v1-"):
-        openrouter_models = [
-            "meta-llama/llama-3.3-70b-instruct:free",
-            "google/gemma-2-9b-it:free" # Запасная бесплатная модель
-        ]
+        openrouter_models = ["meta-llama/llama-3.3-70b-instruct:free", "google/gemma-2-9b-it:free"]
         for model_name in openrouter_models:
             try:
                 url = "https://openrouter.ai/api/v1/chat/completions"
-                headers = {
-                    "Authorization": f"Bearer {OPENROUTER_API_KEY.strip()}",
-                    "Content-Type": "application/json",
-                    "HTTP-Referer": "https://t.me/", 
-                    "X-Title": "News Bot"
-                }
-                payload = {
-                    "model": model_name, 
-                    "messages": [{"role": "user", "content": prompt}],
-                    "temperature": 0.1,
-                    "max_tokens": 800 # Увеличили лимит
-                }
+                headers = {"Authorization": f"Bearer {OPENROUTER_API_KEY.strip()}", "Content-Type": "application/json", "HTTP-Referer": "https://t.me/", "X-Title": "News Bot"}
+                payload = {"model": model_name, "messages": [{"role": "user", "content": prompt}], "temperature": 0.1, "max_tokens": 800}
                 response = requests.post(url, headers=headers, json=payload, timeout=20)
                 if response.status_code == 200:
                     return clean_ai_output(response.json()['choices'][0]['message']['content'].strip())
                 else:
-                    print(f"⚠️ OpenRouter ({model_name}) Ошибка {response.status_code}. Ждем 2 сек...")
+                    print(f"⚠️ OpenRouter ({model_name}) Ошибка {response.status_code}.")
                     time.sleep(2)
             except Exception as e:
-                print(f"⚠️ Ошибка OpenRouter ({model_name}): {e}")
-                time.sleep(2)
+                print(f"⚠️ Ошибка OpenRouter: {e}")
 
     # 3. GEMINI
     if GEMINI_API_KEY:
         try:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={GEMINI_API_KEY.strip()}"
             headers = {"Content-Type": "application/json"}
-            payload = {
-                "contents": [{"parts": [{"text": prompt}]}],
-                "generationConfig": {"maxOutputTokens": 1000} # Для Gemini поставили еще больше
-            }
+            payload = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"maxOutputTokens": 1000}}
             response = requests.post(url, headers=headers, json=payload, timeout=20)
             if response.status_code == 200:
-                result = response.json()
-                return clean_ai_output(result['candidates'][0]['content']['parts'][0]['text'].strip())
+                return clean_ai_output(response.json()['candidates'][0]['content']['parts'][0]['text'].strip())
             else:
                 print(f"⚠️ Gemini Ошибка {response.status_code}")
         except Exception as e:
             print(f"⚠️ Ошибка Gemini: {e}")
 
-    print("❌ Все нейросети и ключи исчерпали лимиты или вернули ошибку.")
-    return None
+    # 4. MISTRAL AI (Новая нейронка)
+    MISTRAL_API_KEY = os.environ.get("MISTRAL_API_KEY", "")
+    if MISTRAL_API_KEY:
+        try:
+            url = "https://api.mistral.ai/v1/chat/completions"
+            headers = {"Authorization": f"Bearer {MISTRAL_API_KEY.strip()}", "Content-Type": "application/json"}
+            payload = {"model": "open-mistral-7b", "messages": [{"role": "user", "content": prompt}], "temperature": 0.1, "max_tokens": 800}
+            response = requests.post(url, headers=headers, json=payload, timeout=20)
+            if response.status_code == 200:
+                return clean_ai_output(response.json()['choices'][0]['message']['content'].strip())
+            else:
+                print(f"⚠️ Mistral Ошибка {response.status_code}")
+        except Exception as e:
+            print(f"⚠️ Ошибка Mistral: {e}")
 
+    print("❌ Все нейросети исчерпали лимиты.")
+    return None
+    
 def clean_ai_output(text):
     if not text: return text
     en_chars = len(re.findall(r'[a-zA-Z]', text))
@@ -289,19 +276,14 @@ def parse_rss(conn):
                 if not is_sent(conn, t_hash):
                     send_to_telegram(title, full_text, clean_link, media_urls)
                     mark_as_sent(conn, t_hash)
-                    time.sleep(15) # Увеличили паузу между отправками, чтобы ИИ не захлебнулся
-        except Exception as e:
-            print(f"Ошибка RSS {feed_url}: {e}")
+                    time.sleep(30) # Пауза 30 секунд между постами
 
 def bot_loop():
     conn = setup_db()
     print("Бот запущен! Переводим и анализируем...")
     while True:
         parse_rss(conn)
-        time.sleep(120)
-
-app = Flask(__name__)
-
+        time.sleep(600) # Проверка раз в 10 минут, чтобы не спамить и не жечь лимиты
 @app.route('/')
 def home(): return "Bot is alive!"
 
